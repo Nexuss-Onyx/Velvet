@@ -10,6 +10,7 @@ import {
   Maximize2,
   PanelLeft,
   RotateCw,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -23,6 +24,7 @@ interface PdfViewerProps {
   subject: SubjectEntry | null;
   sidebarOpen: boolean;
   onOpenSidebar: () => void;
+  onCloseBook: () => void;
 }
 
 type ViewerStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -33,7 +35,7 @@ const MAX_RESIDENT_CANVASES = 14;
 const MIN_SCALE = 0.6;
 const MAX_SCALE = 2.4;
 
-export function PdfViewer({ subject, sidebarOpen, onOpenSidebar }: PdfViewerProps) {
+export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: PdfViewerProps) {
   const [status, setStatus] = useState<ViewerStatus>('idle');
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
@@ -538,6 +540,19 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar }: PdfViewerProp
               <Download className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
             </button>
           )}
+
+          <div className="mx-1 h-4 w-px bg-zinc-200" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={onCloseBook}
+            aria-label="Close book"
+            title="Close"
+            data-testid="close-pdf-viewer"
+            className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
+          >
+            <X className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+          </button>
         </div>
       </header>
 

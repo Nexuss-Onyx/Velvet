@@ -363,6 +363,91 @@ async function handleRequest(request) {
     }
   }
 
+  if (pathname === '/api/agent' && request.method === 'POST') {
+    const apiKey = globalThis.process?.env?.GEMINI_API_KEY || '';
+    if (!apiKey) {
+      return jsonResponse({ error: 'GEMINI_API_KEY is not configured on the server.' }, 503);
+    }
+    try {
+      const body = await request.json();
+      if (!body || !Array.isArray(body.contents) || body.contents.length === 0) {
+        return jsonResponse({ error: 'Invalid agent request payload.' }, 400);
+      }
+
+      const buildGeminiBody = (modelName) => {
+        const b = {
+          contents: body.contents,
+        };
+        if (modelName === 'gemini-4-hydrogen') {
+          b.generationConfig = { thinkingConfig: { thinkingLevel: 'LOW' } };
+        }
+        if (typeof body.systemInstruction === 'string' && body.systemInstruction) {
+          b.systemInstruction = { parts: [{ text: body.systemInstruction }] };
+        }
+        if (Array.isArray(body.tools) && body.tools.length > 0) {
+          b.tools = [{ functionDeclarations: body.tools }];
+        }
+        return b;
+      };
+
+      const modelSequence = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      let data = null;
+      let upstreamOk = false;
+      let upstreamStatus = 502;
+      for (let attempt = 0; attempt < modelSequence.length; attempt++) {
+        const modelName = modelSequence[attempt];
+        const upstream = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify(buildGeminiBody(modelName)),
+          }
+        );
+        upstreamStatus = upstream.status;
+        data = await upstream.json();
+        if (upstream.ok) {
+          upstreamOk = true;
+          break;
+        }
+        const retryable = upstream.status === 429 || upstream.status === 503;
+        if (!retryable || attempt === modelSequence.length - 1) break;
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      }
+
+      if (!upstreamOk) {
+        return jsonResponse({ error: data?.error?.message || `Upstream error (${upstreamStatus})` }, 502);
+      }
+
+      const content = data?.candidates?.[0]?.content ?? null;
+      const parts = Array.isArray(content?.parts) ? content.parts : [];
+      const text = parts
+        .filter((p) => typeof p.text === 'string' && !p.thought)
+        .map((p) => p.text)
+        .join('');
+      const functionCalls = parts
+        .filter((p) => p.functionCall)
+        .map((p) => p.functionCall);
+
+      return new Response(
+        JSON.stringify({
+          text,
+          functionCalls,
+          modelContent: content,
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }
+      );
+    } catch {
+      return jsonResponse({ error: 'Agent request failed' }, 502);
+    }
+  }
+
   return serveStaticFile(pathname);
 }
 

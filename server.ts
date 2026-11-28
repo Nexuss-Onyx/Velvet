@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   buildCatalogFromPaths,
   buildLfsMediaUrl,
@@ -229,6 +230,7 @@ function parseByteRangeHeader(
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.use(express.json({ limit: '15mb' }));
 
   // Serve PDF.js WebAssembly decoders, CMaps, ICCs, and standard fonts locally
   const pdfjsRoot = path.join(__dirname, 'node_modules', 'pdfjs-dist');
@@ -356,6 +358,94 @@ async function startServer() {
       res.send(Buffer.from(out.buffer, out.byteOffset, out.byteLength));
     } catch {
       res.status(502).json({ error: 'Upstream range fetch failed' });
+    }
+  });
+
+  app.post('/api/agent', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const body = req.body as {
+      systemInstruction?: string;
+      contents?: unknown[];
+      tools?: Array<{
+        name: string;
+        description: string;
+        parameters: Record<string, unknown>;
+      }>;
+    };
+
+    if (!body || !Array.isArray(body.contents) || body.contents.length === 0) {
+      res.status(400).json({ error: 'Invalid agent request payload.' });
+      return;
+    }
+
+    const extractCleanError = (err: unknown): string => {
+      const raw = err instanceof Error ? err.message : 'Agent request failed';
+      try {
+        const parsed = JSON.parse(raw) as { error?: { message?: string } };
+        if (parsed?.error?.message) return parsed.error.message;
+      } catch {
+        // Not nested JSON
+      }
+      return raw;
+    };
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const buildParams = (modelName: string): Parameters<typeof ai.models.generateContent>[0] => ({
+        model: modelName,
+        contents: body.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
+        config: {
+          ...(modelName === 'gemini-4-hydrogen'
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
+          systemInstruction:
+            typeof body.systemInstruction === 'string' ? body.systemInstruction : undefined,
+          tools:
+            Array.isArray(body.tools) && body.tools.length > 0
+              ? ([{ functionDeclarations: body.tools }] as NonNullable<
+                  Parameters<typeof ai.models.generateContent>[0]['config']
+                >['tools'])
+              : undefined,
+        },
+      });
+
+      const candidates = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < candidates.length; attempt++) {
+        try {
+          const response = await ai.models.generateContent(buildParams(candidates[attempt]));
+          res.json({
+            text: response.text ?? '',
+            functionCalls: response.functionCalls ?? [],
+            modelContent: response.candidates?.[0]?.content ?? null,
+          });
+          return;
+        } catch (err) {
+          lastErr = err;
+          const msg = extractCleanError(err);
+          const isTransient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(msg);
+          if (!isTransient || attempt === candidates.length - 1) {
+            throw err;
+          }
+          await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        }
+      }
+      throw lastErr;
+    } catch (err) {
+      res.status(502).json({ error: extractCleanError(err) });
     }
   });
 
