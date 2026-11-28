@@ -8,6 +8,7 @@ import {
   closeOtherBookTabs,
   getActiveBookTab,
   getContextBookTab,
+  getTabBarLayoutMode,
   INITIAL_WORKSPACE_STATE,
   MAX_OPEN_BOOK_TABS,
   minimizeWorkspaceBook,
@@ -153,4 +154,33 @@ test('opening beyond MAX_OPEN_BOOK_TABS evicts oldest inactive tab', () => {
   }
   assert.equal(state.bookTabs.length, MAX_OPEN_BOOK_TABS);
   assert.equal(state.activeTabId, `book-${MAX_OPEN_BOOK_TABS + 2}`);
+});
+
+test('getTabBarLayoutMode hides tabs initially, stretches 2-6 total tabs, and fixes width for 7+ tabs', () => {
+  assert.deepEqual(getTabBarLayoutMode(0), {
+    visible: false,
+    isScrollableFixed: false,
+    totalTabs: 0,
+  });
+
+  // 1 book opened -> 2 total tabs (Chats + 1 book), stretched
+  assert.deepEqual(getTabBarLayoutMode(1), {
+    visible: true,
+    isScrollableFixed: false,
+    totalTabs: 2,
+  });
+
+  // 5 books opened -> 6 total tabs, still proportional stretched
+  assert.deepEqual(getTabBarLayoutMode(5), {
+    visible: true,
+    isScrollableFixed: false,
+    totalTabs: 6,
+  });
+
+  // 6+ books opened -> 7+ total tabs, fixed width + horizontal scroll
+  assert.deepEqual(getTabBarLayoutMode(6), {
+    visible: true,
+    isScrollableFixed: true,
+    totalTabs: 7,
+  });
 });

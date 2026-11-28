@@ -73,81 +73,83 @@ export function SidebarTree({
           </button>
         </div>
 
-        {/* Pinned Chats + Open textbook tabs (each navigates straight back to its saved page) */}
-        <div
-          aria-label="Workspace tabs"
-          className="mono-scroll max-h-48 shrink-0 space-y-1 overflow-y-auto border-b border-zinc-100 px-2 py-2"
-        >
-          <button
-            type="button"
-            onClick={onSelectChatTab}
-            aria-current={activeTabId === CHAT_TAB_ID ? 'page' : undefined}
-            data-testid="sidebar-tab-chats"
-            className={`flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] transition-colors focus-visible:outline-2 focus-visible:outline-zinc-900 ${
-              activeTabId === CHAT_TAB_ID
-                ? 'bg-zinc-100/90 font-medium text-zinc-950 shadow-[inset_0_0_0_1px_rgba(24,24,27,0.08)]'
-                : 'text-zinc-600 hover:bg-zinc-100/60 hover:text-zinc-900'
-            }`}
+        {/* Pinned Chats + Open textbook tabs (hidden initially until first book opens) */}
+        {bookTabs.length > 0 && (
+          <div
+            aria-label="Workspace tabs"
+            className="mono-scroll max-h-48 shrink-0 space-y-1 overflow-y-auto border-b border-zinc-100 px-2 py-2"
           >
-            <MessageSquare
-              className={`h-3.5 w-3.5 shrink-0 stroke-[1.75] ${
-                activeTabId === CHAT_TAB_ID ? 'text-zinc-800' : 'text-zinc-400'
+            <button
+              type="button"
+              onClick={onSelectChatTab}
+              aria-current={activeTabId === CHAT_TAB_ID ? 'page' : undefined}
+              data-testid="sidebar-tab-chats"
+              className={`flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] transition-colors focus-visible:outline-2 focus-visible:outline-zinc-900 ${
+                activeTabId === CHAT_TAB_ID
+                  ? 'bg-zinc-100/90 font-medium text-zinc-950 shadow-[inset_0_0_0_1px_rgba(24,24,27,0.08)]'
+                  : 'text-zinc-600 hover:bg-zinc-100/60 hover:text-zinc-900'
               }`}
-              aria-hidden="true"
-            />
-            <span className="flex-1 truncate">Chats</span>
-          </button>
-
-          {bookTabs.map((tab) => {
-            const isActive = activeTabId === tab.book.id;
-            return (
-              <div
-                key={tab.book.id}
-                data-testid="sidebar-tab-book"
-                data-book-id={tab.book.id}
-                className={`group flex h-8 items-center gap-1 rounded-md pr-1 transition-colors ${
-                  isActive
-                    ? 'bg-zinc-100/90 text-zinc-950 shadow-[inset_0_0_0_1px_rgba(24,24,27,0.08)]'
-                    : 'bg-zinc-50/70 text-zinc-600 shadow-[inset_0_0_0_1px_rgba(228,228,231,0.85)] hover:bg-zinc-100/70 hover:text-zinc-900'
+            >
+              <MessageSquare
+                className={`h-3.5 w-3.5 shrink-0 stroke-[1.75] ${
+                  activeTabId === CHAT_TAB_ID ? 'text-zinc-800' : 'text-zinc-400'
                 }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => onSelectBookTab(tab.book.id)}
-                  aria-current={isActive ? 'page' : undefined}
-                  aria-label={`Open ${tab.book.title} (${tab.book.grade})`}
-                  title={`${tab.book.grade} · ${tab.book.title}${
-                    tab.currentPage > 0 ? ` (Page ${tab.currentPage})` : ''
+                aria-hidden="true"
+              />
+              <span className="flex-1 truncate">Chats</span>
+            </button>
+
+            {bookTabs.map((tab) => {
+              const isActive = activeTabId === tab.book.id;
+              return (
+                <div
+                  key={tab.book.id}
+                  data-testid="sidebar-tab-book"
+                  data-book-id={tab.book.id}
+                  className={`group flex h-8 items-center gap-1 rounded-lg pr-1 transition-colors ${
+                    isActive
+                      ? 'bg-zinc-100/90 text-zinc-950 shadow-[inset_0_0_0_1px_rgba(24,24,27,0.08)]'
+                      : 'bg-zinc-50/70 text-zinc-600 shadow-[inset_0_0_0_1px_rgba(228,228,231,0.85)] hover:bg-zinc-100/70 hover:text-zinc-900'
                   }`}
-                  className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-left text-[12.5px] font-medium focus-visible:outline-2 focus-visible:outline-zinc-900"
                 >
-                  <BookOpen
-                    className={`h-3.5 w-3.5 shrink-0 stroke-[1.75] ${
-                      isActive ? 'text-zinc-800' : 'text-zinc-400'
+                  <button
+                    type="button"
+                    onClick={() => onSelectBookTab(tab.book.id)}
+                    aria-current={isActive ? 'page' : undefined}
+                    aria-label={`Open ${tab.book.title} (${tab.book.grade})`}
+                    title={`${tab.book.grade} · ${tab.book.title}${
+                      tab.currentPage > 0 ? ` (Page ${tab.currentPage})` : ''
                     }`}
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 flex-1 truncate">{tab.book.title}</span>
-                  {tab.currentPage > 0 && (
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-400">
-                      p.{tab.currentPage}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onCloseBookTab(tab.book.id)}
-                  aria-label={`Close ${tab.book.title}`}
-                  title="Close"
-                  data-testid={`sidebar-close-book-${tab.book.id}`}
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-900"
-                >
-                  <X className="h-3 w-3 stroke-[1.75]" aria-hidden="true" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+                    className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] font-medium focus-visible:outline-2 focus-visible:outline-zinc-900"
+                  >
+                    <BookOpen
+                      className={`h-3.5 w-3.5 shrink-0 stroke-[1.75] ${
+                        isActive ? 'text-zinc-800' : 'text-zinc-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1 truncate">{tab.book.title}</span>
+                    {tab.currentPage > 0 && (
+                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-zinc-400">
+                        p.{tab.currentPage}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onCloseBookTab(tab.book.id)}
+                    aria-label={`Close ${tab.book.title}`}
+                    title="Close"
+                    data-testid={`sidebar-close-book-${tab.book.id}`}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-200/70 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-900"
+                  >
+                    <X className="h-3 w-3 stroke-[1.75]" aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <nav
           aria-label="Grades and subjects"

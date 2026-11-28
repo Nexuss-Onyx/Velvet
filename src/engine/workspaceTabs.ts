@@ -2,7 +2,25 @@ import { SubjectEntry } from './catalog';
 import { ActivePageContext } from './agent/agentLoop';
 
 export const CHAT_TAB_ID = 'chat' as const;
-export const MAX_OPEN_BOOK_TABS = 8;
+export const MAX_OPEN_BOOK_TABS = 16;
+export const FIXED_TAB_SCROLL_THRESHOLD = 6;
+
+export interface TabBarLayoutMode {
+  visible: boolean;
+  isScrollableFixed: boolean;
+  totalTabs: number;
+}
+
+export function getTabBarLayoutMode(bookTabCount: number): TabBarLayoutMode {
+  if (bookTabCount <= 0) {
+    return { visible: false, isScrollableFixed: false, totalTabs: 0 };
+  }
+  return {
+    visible: true,
+    isScrollableFixed: bookTabCount >= FIXED_TAB_SCROLL_THRESHOLD,
+    totalTabs: 1 + bookTabCount,
+  };
+}
 
 export interface BookTabState {
   book: SubjectEntry;
