@@ -1,0 +1,371 @@
+const GITHUB_OWNER = 'ethcocoders';
+const GITHUB_REPO = 'Digital-Library';
+const GITHUB_BRANCH = 'main';
+const SYSTEM_PREFIX = 'Source/System/';
+const BLOCK_SIZE = 65536;
+const MAX_CACHE_BLOCKS = 256; // 16 MB edge worker block cache
+
+const SEED_SYSTEM_MAP = {
+  'Grade 1': ['Amharic.pdf', 'English.pdf', 'Environmental Science.pdf', 'Mathematics.pdf', 'Performing and Visual Arts.pdf'],
+  'Grade 2': ['Amharic.pdf', 'English.pdf', 'Environmental Science.pdf', 'Health and Physical Education.pdf', 'Mathematics.pdf', 'Performing and Visual Arts.pdf'],
+  'Grade 3': ['Amharic.pdf', 'English.pdf', 'Environmental Science.pdf', 'Mathematics.pdf', 'Performing and Visual Arts.pdf'],
+  'Grade 4': ['Amharic.pdf', 'English.pdf', 'Environmental Science.pdf', 'Mathematics.pdf', 'Performing and Visual Arts.pdf'],
+  'Grade 5': ['Amharic.pdf', 'English.pdf', 'Environmental Science.pdf', 'Mathematics.pdf', 'Performing and Visual Arts.pdf'],
+  'Grade 6': ['Amharic.pdf', 'English.pdf', 'Environmental Science.pdf', 'Mathematics.pdf', 'Performing and Visual Arts.pdf'],
+  'Grade 7': ['Amharic.pdf', 'Career and Technical Education.pdf', 'Citizenship Education.pdf', 'English.pdf', 'General Science.pdf', 'Information Technology.pdf', 'Mathematics.pdf', 'Performing and Visual Arts.pdf', 'Social Studies.pdf'],
+  'Grade 8': ['Amharic.pdf', 'Career and Technical Education.pdf', 'Citizenship Education.pdf', 'English.pdf', 'General Science.pdf', 'Information Technology.pdf', 'Performing and Visual Arts.pdf', 'Social Studies.pdf'],
+  'Grade 9': ['Amharic.pdf', 'Biology.pdf', 'Chemistry.pdf', 'Citizenship Education.pdf', 'Economics.pdf', 'English.pdf', 'Geography.pdf', 'Health and Physical Education.pdf', 'History.pdf', 'Information Technology.pdf', 'Mathematics.pdf', 'Physics.pdf'],
+  'Grade 10': ['Amharic.pdf', 'Biology.pdf', 'Chemistry.pdf', 'Citizenship Education.pdf', 'Economics.pdf', 'English.pdf', 'Geography.pdf', 'Health and Physical Education.pdf', 'History.pdf', 'Information Technology.pdf', 'Mathematics.pdf', 'Physics.pdf'],
+  'Grade 11': ['Agriculture.pdf', 'Amharic.pdf', 'Biology.pdf', 'Chemistry.pdf', 'Economics.pdf', 'English.pdf', 'Geography.pdf', 'History.pdf', 'Information Technology.pdf', 'Mathematics.pdf', 'Physics.pdf'],
+  'Grade 12': ['Agriculture.pdf', 'Amharic.pdf', 'Biology.pdf', 'Chemistry.pdf', 'Economics.pdf', 'English.pdf', 'Geography.pdf', 'History.pdf', 'Information Technology.pdf', 'Mathematics.pdf', 'Physics.pdf'],
+};
+
+const MIME_TYPES = {
+  html: 'text/html; charset=utf-8',
+  js: 'application/javascript; charset=utf-8',
+  mjs: 'application/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  wasm: 'application/wasm',
+  json: 'application/json; charset=utf-8',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  woff2: 'font/woff2',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  pfb: 'application/octet-stream',
+  bcmap: 'application/octet-stream',
+  icc: 'application/vnd.iccprofile',
+  properties: 'text/plain; charset=utf-8',
+};
+
+const blockCache = new Map(); // key -> Uint8Array (LRU via Map insertion order)
+const metaCache = new Map();
+let catalogCache = null;
+
+function parseGradeNumber(grade) {
+  const m = grade.match(/(\d+)/);
+  return m ? Number.parseInt(m[1], 10) : 999;
+}
+
+function isValidLibraryPath(repoPath) {
+  if (!repoPath || typeof repoPath !== 'string') return false;
+  if (!repoPath.startsWith(SYSTEM_PREFIX)) return false;
+  if (!repoPath.toLowerCase().endsWith('.pdf')) return false;
+  if (repoPath.includes('..') || repoPath.includes('\\') || repoPath.includes('\0')) return false;
+  const parts = repoPath.slice(SYSTEM_PREFIX.length).split('/');
+  if (parts.length !== 2) return false;
+  if (!/^Grade \d{1,2}$/.test(parts[0])) return false;
+  if (!/^[A-Za-z0-9 .,'()&-]+\.pdf$/i.test(parts[1])) return false;
+  return true;
+}
+
+function buildLfsMediaUrl(repoPath) {
+  const encoded = repoPath.split('/').map((s) => encodeURIComponent(s)).join('/');
+  return `https://media.githubusercontent.com/media/${GITHUB_OWNER}/${GITHUB_REPO}/${GITHUB_BRANCH}/${encoded}`;
+}
+
+function buildCatalogFromPaths(paths) {
+  const gradeMap = new Map();
+  for (const repoPath of paths) {
+    if (!isValidLibraryPath(repoPath)) continue;
+    const [grade, fileName] = repoPath.slice(SYSTEM_PREFIX.length).split('/');
+    const gradeNumber = parseGradeNumber(grade);
+    const entry = {
+      id: repoPath,
+      title: fileName.replace(/\.pdf$/i, '').trim(),
+      fileName,
+      path: repoPath,
+      grade,
+      gradeNumber,
+    };
+    const list = gradeMap.get(grade);
+    if (list) {
+      if (!list.some((x) => x.path === entry.path)) list.push(entry);
+    } else {
+      gradeMap.set(grade, [entry]);
+    }
+  }
+  return Array.from(gradeMap.entries())
+    .map(([grade, subjects]) => ({
+      grade,
+      gradeNumber: parseGradeNumber(grade),
+      subjects: [...subjects].sort((a, b) => a.title.localeCompare(b.title)),
+    }))
+    .sort((a, b) => a.gradeNumber - b.gradeNumber || a.grade.localeCompare(b.grade));
+}
+
+function getSeedCatalog() {
+  const paths = [];
+  for (const [grade, files] of Object.entries(SEED_SYSTEM_MAP)) {
+    for (const f of files) paths.push(`${SYSTEM_PREFIX}${grade}/${f}`);
+  }
+  return buildCatalogFromPaths(paths);
+}
+
+async function resolveCatalog() {
+  const now = Date.now();
+  if (catalogCache && catalogCache.expiresAt > now) return catalogCache.data;
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/git/trees/${GITHUB_BRANCH}?recursive=1`,
+      { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Digital-Lib/1.0' } }
+    );
+    if (res.ok) {
+      const json = await res.json();
+      const paths = (json.tree || [])
+        .filter((x) => x.type === 'blob' && typeof x.path === 'string' && x.path.startsWith(SYSTEM_PREFIX) && x.path.toLowerCase().endsWith('.pdf'))
+        .map((x) => x.path);
+      if (paths.length > 0) {
+        const built = buildCatalogFromPaths(paths);
+        catalogCache = { data: built, expiresAt: now + 600000 };
+        return built;
+      }
+    }
+  } catch {
+    // Fallback cleanly
+  }
+  const seed = getSeedCatalog();
+  catalogCache = { data: seed, expiresAt: now + 60000 };
+  return seed;
+}
+
+async function resolvePdfMeta(repoPath) {
+  const now = Date.now();
+  const cached = metaCache.get(repoPath);
+  if (cached && cached.expiresAt > now) return cached;
+
+  const mediaUrl = buildLfsMediaUrl(repoPath);
+  const headRes = await fetch(mediaUrl, {
+    method: 'HEAD',
+    redirect: 'follow',
+    headers: { 'User-Agent': 'Digital-Lib/1.0' },
+  });
+  if (!headRes.ok) throw new Error(`HEAD ${headRes.status}`);
+  const size = Number.parseInt(headRes.headers.get('content-length') || '0', 10);
+  if (!Number.isFinite(size) || size <= 0) throw new Error('Invalid size');
+
+  const entry = {
+    size,
+    etag: headRes.headers.get('etag') || `"${size}"`,
+    resolvedUrl: headRes.url || mediaUrl,
+    expiresAt: now + 600000,
+  };
+  metaCache.set(repoPath, entry);
+  return entry;
+}
+
+function getCachedBlock(key) {
+  const val = blockCache.get(key);
+  if (!val) return null;
+  blockCache.delete(key);
+  blockCache.set(key, val);
+  return val;
+}
+
+function putCachedBlock(key, data) {
+  if (blockCache.has(key)) blockCache.delete(key);
+  blockCache.set(key, data);
+  while (blockCache.size > MAX_CACHE_BLOCKS) {
+    const oldestKey = blockCache.keys().next().value;
+    blockCache.delete(oldestKey);
+  }
+}
+
+async function fetchBlock(repoPath, resolvedUrl, blockId, totalSize) {
+  const key = `${repoPath}::${blockId}`;
+  const hit = getCachedBlock(key);
+  if (hit) return hit;
+
+  const start = blockId * BLOCK_SIZE;
+  const end = Math.min(totalSize - 1, start + BLOCK_SIZE - 1);
+  const res = await fetch(resolvedUrl, {
+    redirect: 'follow',
+    headers: { Range: `bytes=${start}-${end}`, 'User-Agent': 'Digital-Lib/1.0' },
+  });
+  if (!res.ok && res.status !== 206) throw new Error(`Range ${res.status}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  putCachedBlock(key, bytes);
+  return bytes;
+}
+
+function parseByteRange(headerValue, totalSize) {
+  if (!headerValue || !headerValue.startsWith('bytes=')) return null;
+  const spec = headerValue.slice(6).split(',')[0].trim();
+  const [rawStart, rawEnd] = spec.split('-');
+  if (rawStart === '' && rawEnd !== '') {
+    const suffixLen = Number.parseInt(rawEnd, 10);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) return null;
+    return { start: Math.max(0, totalSize - suffixLen), end: totalSize - 1 };
+  }
+  const start = Number.parseInt(rawStart, 10);
+  const end = rawEnd === '' ? totalSize - 1 : Number.parseInt(rawEnd, 10);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || start >= totalSize) return null;
+  return { start, end: Math.min(totalSize - 1, end) };
+}
+
+function jsonResponse(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'public, max-age=300',
+    },
+  });
+}
+
+const decodedStaticCache = new Map();
+
+function decodeBase64ToUint8Array(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function serveStaticFile(pathname) {
+  let cleanPath = decodeURIComponent(pathname);
+  if (cleanPath.includes('..') || cleanPath.includes('\0')) {
+    return new Response('Forbidden', { status: 403 });
+  }
+  if (cleanPath === '/') cleanPath = '/index.html';
+
+  const bundleMap = globalThis.__STATIC_FILES__;
+  if (bundleMap) {
+    let targetPath = cleanPath;
+    if (!bundleMap[targetPath]) {
+      if (!cleanPath.includes('.') && bundleMap['/index.html']) {
+        targetPath = '/index.html';
+      } else {
+        return new Response('Not Found', { status: 404 });
+      }
+    }
+
+    let bytes = decodedStaticCache.get(targetPath);
+    if (!bytes) {
+      bytes = decodeBase64ToUint8Array(bundleMap[targetPath]);
+      decodedStaticCache.set(targetPath, bytes);
+    }
+
+    const ext = targetPath.split('.').pop()?.toLowerCase() || '';
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    const cacheControl =
+      targetPath === '/index.html' ? 'no-cache' : 'public, max-age=604800, immutable';
+
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        'Content-Type': contentType,
+        'Cache-Control': cacheControl,
+      },
+    });
+  }
+
+  return new Response('Not Found', { status: 404 });
+}
+
+async function handleRequest(request) {
+  const url = new URL(request.url);
+  const { pathname, searchParams } = url;
+
+  if (pathname === '/api/catalog') {
+    const grades = await resolveCatalog();
+    return jsonResponse({ grades });
+  }
+
+  if (pathname === '/api/pdf/meta') {
+    const repoPath = searchParams.get('path') || '';
+    if (!isValidLibraryPath(repoPath)) return jsonResponse({ error: 'Invalid path' }, 400);
+    try {
+      const meta = await resolvePdfMeta(repoPath);
+      return jsonResponse({
+        size: meta.size,
+        etag: meta.etag,
+        acceptRanges: true,
+        blockSize: BLOCK_SIZE,
+      });
+    } catch {
+      return jsonResponse({ error: 'Upstream metadata unavailable' }, 502);
+    }
+  }
+
+  if (pathname === '/api/pdf/range') {
+    const repoPath = searchParams.get('path') || '';
+    if (!isValidLibraryPath(repoPath)) return jsonResponse({ error: 'Invalid path' }, 400);
+    try {
+      const meta = await resolvePdfMeta(repoPath);
+      const isDownload = searchParams.get('download') === '1';
+
+      if (isDownload && !request.headers.get('range')) {
+        const upstream = await fetch(meta.resolvedUrl, {
+          redirect: 'follow',
+          headers: { 'User-Agent': 'Digital-Lib/1.0' },
+        });
+        if (!upstream.ok) return new Response('Upstream error', { status: 502 });
+        const fileName = repoPath.split('/').pop().replace(/"/g, '');
+        return new Response(upstream.body, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `attachment; filename="${fileName}"`,
+            'Content-Length': String(meta.size),
+          },
+        });
+      }
+
+      const parsed = parseByteRange(request.headers.get('range'), meta.size);
+      if (!parsed) {
+        return new Response(null, {
+          status: 416,
+          headers: { 'Content-Range': `bytes */${meta.size}` },
+        });
+      }
+
+      const { start, end } = parsed;
+      const firstBlock = Math.floor(start / BLOCK_SIZE);
+      const lastBlock = Math.floor(end / BLOCK_SIZE);
+      const blocks = await Promise.all(
+        Array.from({ length: lastBlock - firstBlock + 1 }, (_, i) =>
+          fetchBlock(repoPath, meta.resolvedUrl, firstBlock + i, meta.size)
+        )
+      );
+
+      const out = new Uint8Array(end - start + 1);
+      let writePos = 0;
+      for (let i = 0; i < blocks.length; i++) {
+        const blockId = firstBlock + i;
+        const blockStart = blockId * BLOCK_SIZE;
+        const blockData = blocks[i];
+        const sliceStart = Math.max(0, start - blockStart);
+        const sliceEnd = Math.min(blockData.byteLength, end - blockStart + 1);
+        if (sliceEnd > sliceStart) {
+          out.set(blockData.subarray(sliceStart, sliceEnd), writePos);
+          writePos += sliceEnd - sliceStart;
+        }
+      }
+
+      return new Response(out, {
+        status: 206,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes ${start}-${end}/${meta.size}`,
+          'Content-Length': String(out.byteLength),
+          'Cache-Control': 'public, max-age=300',
+        },
+      });
+    } catch {
+      return jsonResponse({ error: 'Upstream range fetch failed' }, 502);
+    }
+  }
+
+  return serveStaticFile(pathname);
+}
+
+addEventListener('fetch', (event) => {
+  event.respondWith(handleRequest(event.request));
+});

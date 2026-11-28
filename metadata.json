@@ -1,0 +1,6 @@
+{
+  "name": "Digital-Lib",
+  "description": "Minimalist monochrome digital library with byte-range WASM PDF streaming and lazy page virtualization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
