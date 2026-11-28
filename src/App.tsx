@@ -10,6 +10,7 @@ import {
   runAgentTurn,
   SystemInternalInfo,
 } from './engine/agent/agentLoop';
+import { AgentStreamError } from './engine/agent/sseStream';
 import {
   disposeCachedAgentPdfHandles,
   readStreamedPdfPages,
@@ -50,9 +51,12 @@ export default function App() {
 
   const [messages, setMessages] = useState<ChatTurnMessage[]>([]);
   const [agentBusy, setAgentBusy] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
   const agentAbortRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<ChatTurnMessage[]>(messages);
   messagesRef.current = messages;
+  const streamingTextRef = useRef('');
+  const streamedNotesRef = useRef<MarkdownNoteArtifact[]>([]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 768px)');
@@ -178,12 +182,31 @@ export default function App() {
   const handleStopAgent = useCallback(() => {
     agentAbortRef.current?.abort();
     agentAbortRef.current = null;
+    const partial = streamingTextRef.current.trim();
+    const partialNotes = streamedNotesRef.current;
+    if (partial || partialNotes.length > 0) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          text: streamingTextRef.current,
+          notes: partialNotes.length > 0 ? partialNotes : undefined,
+        },
+      ]);
+    }
+    streamingTextRef.current = '';
+    streamedNotesRef.current = [];
+    setStreamingText('');
     setAgentBusy(false);
   }, []);
 
   const handleClearChat = useCallback(() => {
     if (agentBusy) return;
     setMessages([]);
+    streamingTextRef.current = '';
+    streamedNotesRef.current = [];
+    setStreamingText('');
   }, [agentBusy]);
 
   const handleSendMessage = useCallback(
@@ -197,6 +220,9 @@ export default function App() {
       const priorHistory = messagesRef.current;
       setMessages((prev) => [...prev, userMsg]);
       setAgentBusy(true);
+      streamingTextRef.current = '';
+      streamedNotesRef.current = [];
+      setStreamingText('');
 
       const controller = new AbortController();
       agentAbortRef.current = controller;
@@ -214,8 +240,19 @@ export default function App() {
             readPdfPages: readStreamedPdfPages,
           },
           {
+            onIterationStart: () => {
+              streamingTextRef.current = '';
+              setStreamingText('');
+            },
+            onTextDelta: (_delta, accumulated) => {
+              if (!controller.signal.aborted) {
+                streamingTextRef.current = accumulated;
+                setStreamingText(accumulated);
+              }
+            },
             onNote: (note) => {
               streamedNotes.push(note);
+              streamedNotesRef.current = [...streamedNotes];
             },
           },
           controller.signal
@@ -239,9 +276,25 @@ export default function App() {
         if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
           return;
         }
+        const partial =
+          err instanceof AgentStreamError && err.partialText.trim()
+            ? err.partialText
+            : streamingTextRef.current.trim()
+              ? streamingTextRef.current
+              : '';
         const message = err instanceof Error ? err.message : 'Request failed';
         setMessages((prev) => [
           ...prev,
+          ...(partial
+            ? [
+                {
+                  id: `a-${Date.now()}`,
+                  role: 'assistant' as const,
+                  text: partial,
+                  notes: streamedNotes.length > 0 ? streamedNotes : undefined,
+                },
+              ]
+            : []),
           {
             id: `e-${Date.now()}`,
             role: 'assistant',
@@ -253,6 +306,9 @@ export default function App() {
         if (agentAbortRef.current === controller) {
           agentAbortRef.current = null;
         }
+        streamingTextRef.current = '';
+        streamedNotesRef.current = [];
+        setStreamingText('');
         setAgentBusy(false);
       }
     },
@@ -318,6 +374,7 @@ export default function App() {
           <AgentChat
             contextBook={contextBook}
             messages={messages}
+            streamingText={streamingText}
             isBusy={agentBusy}
             onSendMessage={handleSendMessage}
             onStop={handleStopAgent}

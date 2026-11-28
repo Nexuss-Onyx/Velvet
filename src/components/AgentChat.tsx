@@ -21,6 +21,7 @@ import { MarkdownView } from './MarkdownView';
 interface AgentChatProps {
   contextBook: SubjectEntry | null;
   messages: ChatTurnMessage[];
+  streamingText?: string;
   isBusy: boolean;
   onSendMessage: (text: string) => void;
   onStop: () => void;
@@ -96,6 +97,7 @@ function NoteCard({ note }: { note: MarkdownNoteArtifact }) {
 export function AgentChat({
   contextBook,
   messages,
+  streamingText = '',
   isBusy,
   onSendMessage,
   onStop,
@@ -103,12 +105,19 @@ export function AgentChat({
   const [input, setInput] = useState('');
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pinnedToBottomRef = useRef(true);
+
+  const handleChatScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    pinnedToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
 
   useEffect(() => {
-    if (scrollRef.current) {
+    if (scrollRef.current && pinnedToBottomRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages, isBusy]);
+  }, [messages, streamingText, isBusy]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -234,6 +243,7 @@ export function AgentChat({
         <>
           <div
             ref={scrollRef}
+            onScroll={handleChatScroll}
             data-testid="agent-chat-messages"
             className="mono-scroll flex-1 overflow-y-auto px-4 py-6"
           >
@@ -269,7 +279,20 @@ export function AgentChat({
                 </div>
               ))}
 
-              {isBusy && (
+              {isBusy && streamingText && (
+                <div
+                  data-testid="agent-streaming-msg"
+                  className="flex flex-col items-stretch"
+                >
+                  <MarkdownView content={streamingText} />
+                  <span
+                    aria-hidden="true"
+                    className="mt-1.5 inline-block h-2 w-2 animate-pulse rounded-full bg-zinc-400"
+                  />
+                </div>
+              )}
+
+              {isBusy && !streamingText && (
                 <div data-testid="agent-loading" className="flex items-center py-1">
                   <Loader2
                     className="h-4 w-4 animate-spin stroke-[1.75] text-zinc-400"

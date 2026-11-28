@@ -1,6 +1,7 @@
 import { GradeCatalog, SubjectEntry } from '../catalog';
 import { BUILTIN_SKILLS } from './builtinSkills';
 import { buildSkillPromptSection } from './skillParser';
+import { AgentStreamError, consumeAgentResponseStream } from './sseStream';
 import {
   LIBRARY_TOOL_DECLARATIONS,
   MarkdownNoteArtifact,
@@ -41,6 +42,8 @@ export interface ChatTurnMessage {
 export interface AgentStreamPorts {
   onToolActivity?: (toolName: string | null) => void;
   onNote?: (note: MarkdownNoteArtifact) => void;
+  onTextDelta?: (delta: string, accumulatedText: string) => void;
+  onIterationStart?: () => void;
 }
 
 export interface ActivePageContext {
@@ -78,7 +81,8 @@ export interface AgentLoopDeps {
       contents: AgentContent[];
       tools: typeof LIBRARY_TOOL_DECLARATIONS;
     },
-    signal: AbortSignal
+    signal: AbortSignal,
+    onDelta?: (delta: string, accumulated: string) => void
   ) => Promise<AgentApiResponse>;
 }
 
@@ -161,19 +165,36 @@ async function defaultCallModel(
     contents: AgentContent[];
     tools: typeof LIBRARY_TOOL_DECLARATIONS;
   },
-  signal: AbortSignal
+  signal: AbortSignal,
+  onDelta?: (delta: string, accumulated: string) => void
 ): Promise<AgentApiResponse> {
   const maxAttempts = 2;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const res = await fetch('/api/agent', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream, application/json',
+      },
+      body: JSON.stringify({ ...payload, stream: true }),
       signal,
     });
 
     if (res.ok) {
-      return (await res.json()) as AgentApiResponse;
+      try {
+        return await consumeAgentResponseStream(res, { onDelta }, signal);
+      } catch (err) {
+        if (
+          err instanceof AgentStreamError &&
+          err.retryable &&
+          !err.partialText &&
+          attempt < maxAttempts - 1 &&
+          !signal.aborted
+        ) {
+          continue;
+        }
+        throw err;
+      }
     }
 
     const isRetryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
@@ -236,13 +257,18 @@ export async function runAgentTurn(
         throw new DOMException('Aborted', 'AbortError');
       }
 
+      ports.onIterationStart?.();
       const response = await callModel(
         {
           systemInstruction,
           contents,
           tools: LIBRARY_TOOL_DECLARATIONS,
         },
-        signal
+        signal,
+        (delta, acc) => {
+          lastText = acc;
+          ports.onTextDelta?.(delta, acc);
+        }
       );
 
       if (response.text) {

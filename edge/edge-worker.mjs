@@ -374,6 +374,10 @@ async function handleRequest(request) {
         return jsonResponse({ error: 'Invalid agent request payload.' }, 400);
       }
 
+      const wantsStream =
+        body.stream === true ||
+        (request.headers.get('accept') || '').includes('text/event-stream');
+
       const EDGE_MODELS = [
         { id: 'gemini-3.5-flash-lite', supportsThinking: true, thinkingLow: false },
         { id: 'gemini-3.1-flash-lite', supportsThinking: true, thinkingLow: false },
@@ -416,6 +420,22 @@ async function handleRequest(request) {
         return b;
       };
 
+      const mergeEdgeParts = (acc, incoming) => {
+        const next = [...acc];
+        for (const p of incoming) {
+          if (!p || typeof p !== 'object') continue;
+          const prev = next[next.length - 1];
+          const isPlain = typeof p.text === 'string' && !p.thought && !p.thoughtSignature && !p.functionCall && !p.inlineData;
+          const prevPlain = prev && typeof prev.text === 'string' && !prev.thought && !prev.thoughtSignature && !prev.functionCall && !prev.inlineData;
+          if (isPlain && prevPlain) {
+            prev.text += p.text;
+            continue;
+          }
+          next.push({ ...p });
+        }
+        return next;
+      };
+
       const edgeCooldowns = (globalThis.__EDGE_MODEL_COOLDOWNS__ ??= new Map());
       const now = Date.now();
       const ordered = [
@@ -428,26 +448,38 @@ async function handleRequest(request) {
       let data = null;
       let upstreamOk = false;
       let upstreamStatus = 502;
+      let activeUpstream = null;
+      let activeSpec = null;
+
       for (let attempt = 0; attempt < ordered.length; attempt++) {
         const spec = ordered[attempt];
-        const upstream = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${spec.id}:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
-            body: JSON.stringify(buildGeminiBody(spec)),
-          }
-        );
+        const endpoint = wantsStream
+          ? `https://generativelanguage.googleapis.com/v1beta/models/${spec.id}:streamGenerateContent?alt=sse`
+          : `https://generativelanguage.googleapis.com/v1beta/models/${spec.id}:generateContent`;
+
+        const upstream = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(buildGeminiBody(spec)),
+        });
+
         upstreamStatus = upstream.status;
-        data = await upstream.json();
         if (upstream.ok) {
           edgeCooldowns.delete(spec.id);
           upstreamOk = true;
+          activeSpec = spec;
+          if (wantsStream && upstream.body) {
+            activeUpstream = upstream;
+            break;
+          }
+          data = await upstream.json();
           break;
         }
+
+        data = await upstream.json().catch(() => null);
         const errMsg = data?.error?.message || '';
         const isAuthError =
           upstream.status === 401 ||
@@ -471,6 +503,106 @@ async function handleRequest(request) {
 
       if (!upstreamOk) {
         return jsonResponse({ error: data?.error?.message || `Upstream error (${upstreamStatus})` }, 502);
+      }
+
+      if (wantsStream && activeUpstream?.body) {
+        const reader = activeUpstream.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        const encoder = new TextEncoder();
+        const usedModelId = activeSpec?.id || '';
+
+        const stream = new ReadableStream({
+          async start(controller) {
+            let sseBuf = '';
+            let fullText = '';
+            let mergedParts = [];
+
+            const handleSseBlock = (block) => {
+              const lines = block.split('\n');
+              const dataLines = [];
+              for (const line of lines) {
+                if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+              }
+              if (dataLines.length === 0) return;
+              const rawJson = dataLines.join('\n').trim();
+              if (!rawJson || rawJson === '[DONE]') return;
+              try {
+                const chunk = JSON.parse(rawJson);
+                const parts = chunk?.candidates?.[0]?.content?.parts;
+                if (Array.isArray(parts)) {
+                  const delta = parts
+                    .filter((p) => typeof p?.text === 'string' && !p.thought)
+                    .map((p) => p.text)
+                    .join('');
+                  if (delta) {
+                    fullText += delta;
+                    controller.enqueue(
+                      encoder.encode(`data: ${JSON.stringify({ type: 'delta', text: delta })}\n\n`)
+                    );
+                  }
+                  mergedParts = mergeEdgeParts(mergedParts, parts);
+                }
+              } catch {
+                // Ignore incomplete frame
+              }
+            };
+
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                sseBuf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+                const blocks = sseBuf.split('\n\n');
+                sseBuf = blocks.pop() || '';
+                for (const block of blocks) {
+                  if (block.trim()) handleSseBlock(block);
+                }
+              }
+              sseBuf += decoder.decode();
+              if (sseBuf.trim()) handleSseBlock(sseBuf);
+
+              const functionCalls = mergedParts
+                .filter((p) => p.functionCall)
+                .map((p) => p.functionCall);
+
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    type: 'done',
+                    text: fullText,
+                    functionCalls,
+                    modelContent: mergedParts.length > 0 ? { role: 'model', parts: mergedParts } : null,
+                    model: usedModelId,
+                  })}\n\n`
+                )
+              );
+              controller.close();
+            } catch (err) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    type: 'error',
+                    error: err instanceof Error ? err.message : 'Stream error',
+                    partial: fullText.length > 0,
+                  })}\n\n`
+                )
+              );
+              controller.close();
+            }
+          },
+          cancel() {
+            void reader.cancel().catch(() => undefined);
+          },
+        });
+
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            'X-Accel-Buffering': 'no',
+          },
+        });
       }
 
       const content = data?.candidates?.[0]?.content ?? null;

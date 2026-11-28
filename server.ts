@@ -19,6 +19,12 @@ import {
   GeminiModelSpec,
   sanitizeContentsForModel,
 } from './src/engine/agent/modelRouter';
+import {
+  extractNonThoughtText,
+  formatSseEvent,
+  mergeStreamedModelParts,
+} from './src/engine/agent/sseStream';
+import type { AgentPart } from './src/engine/agent/agentLoop';
 import { createWasmBlockDirectory, BlockDirectory } from './src/engine/wasmPager';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -376,6 +382,7 @@ async function startServer() {
     }
 
     const body = req.body as {
+      stream?: boolean;
       systemInstruction?: string;
       contents?: unknown[];
       tools?: Array<{
@@ -389,6 +396,17 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid agent request payload.' });
       return;
     }
+
+    const wantsStream =
+      body.stream === true ||
+      Boolean(req.headers.accept && req.headers.accept.includes('text/event-stream'));
+
+    let clientClosed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
+    });
 
     try {
       const ai = new GoogleGenAI({
@@ -423,16 +441,134 @@ async function startServer() {
         },
       });
 
-      const { result: response } = await agentModelRouter.execute((spec) =>
-        ai.models.generateContent(buildParams(spec))
-      );
+      if (!wantsStream) {
+        const { result: response } = await agentModelRouter.execute((spec) =>
+          ai.models.generateContent(buildParams(spec))
+        );
 
-      res.json({
-        text: response.text ?? '',
-        functionCalls: response.functionCalls ?? [],
-        modelContent: response.candidates?.[0]?.content ?? null,
+        res.json({
+          text: response.text ?? '',
+          functionCalls: response.functionCalls ?? [],
+          modelContent: response.candidates?.[0]?.content ?? null,
+        });
+        return;
+      }
+
+      // Pull first chunk inside router.execute so pre-stream 429/503/404 errors
+      // transparently fall back across models before sending SSE headers.
+      const {
+        result: { iterator, firstChunk },
+        modelUsed,
+      } = await agentModelRouter.execute(async (spec) => {
+        if (clientClosed) {
+          throw new DOMException('Client disconnected', 'AbortError');
+        }
+        const stream = await ai.models.generateContentStream(buildParams(spec));
+        const iter = stream[Symbol.asyncIterator]();
+        const first = await iter.next();
+        return { iterator: iter, firstChunk: first };
       });
+
+      if (clientClosed) {
+        await iterator.return?.(undefined).catch(() => undefined);
+        return;
+      }
+
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      const keepalive = setInterval(() => {
+        if (!clientClosed && !res.writableEnded) {
+          res.write(': keepalive\n\n');
+        }
+      }, 12_000);
+
+      let fullText = '';
+      let mergedParts: AgentPart[] = [];
+      const fallbackFunctionCalls: Array<{ name: string; args?: Record<string, unknown> }> = [];
+
+      const emitChunk = (chunk: Awaited<ReturnType<typeof iterator.next>>['value']) => {
+        if (!chunk) return;
+        const rawParts = chunk.candidates?.[0]?.content?.parts as AgentPart[] | undefined;
+        const delta = extractNonThoughtText(rawParts, chunk.text);
+        if (delta) {
+          fullText += delta;
+          if (!clientClosed && !res.writableEnded) {
+            res.write(formatSseEvent({ type: 'delta', text: delta }));
+          }
+        }
+        if (Array.isArray(rawParts) && rawParts.length > 0) {
+          mergedParts = mergeStreamedModelParts(mergedParts, rawParts);
+        } else if (delta) {
+          mergedParts = mergeStreamedModelParts(mergedParts, [{ text: delta }]);
+        }
+        if (Array.isArray(chunk.functionCalls) && (!rawParts || rawParts.length === 0)) {
+          for (const fc of chunk.functionCalls) {
+            if (fc?.name) {
+              fallbackFunctionCalls.push({
+                name: fc.name,
+                args: fc.args as Record<string, unknown> | undefined,
+              });
+            }
+          }
+        }
+      };
+
+      try {
+        if (!firstChunk.done) {
+          emitChunk(firstChunk.value);
+        }
+        while (!clientClosed) {
+          const next = await iterator.next();
+          if (next.done) break;
+          emitChunk(next.value);
+        }
+
+        if (!clientClosed && !res.writableEnded) {
+          const partCalls = mergedParts
+            .filter((p) => p.functionCall?.name)
+            .map((p) => ({
+              name: p.functionCall!.name,
+              args: p.functionCall!.args,
+            }));
+          const functionCalls = partCalls.length > 0 ? partCalls : fallbackFunctionCalls;
+          res.write(
+            formatSseEvent({
+              type: 'done',
+              text: fullText,
+              functionCalls,
+              modelContent:
+                mergedParts.length > 0 ? { role: 'model', parts: mergedParts } : null,
+              model: modelUsed,
+            })
+          );
+          res.end();
+        }
+      } catch (streamErr) {
+        if (!clientClosed && !res.writableEnded) {
+          res.write(
+            formatSseEvent({
+              type: 'error',
+              error: extractCleanGeminiError(streamErr),
+              partial: fullText.length > 0,
+              retryable: fullText.length === 0,
+            })
+          );
+          res.end();
+        }
+      } finally {
+        clearInterval(keepalive);
+        await iterator.return?.(undefined).catch(() => undefined);
+      }
     } catch (err) {
+      if (clientClosed || res.headersSent) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
       res.status(502).json({ error: extractCleanGeminiError(err) });
     }
   });
