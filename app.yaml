@@ -1,6 +1,0 @@
-name: digital-lib
-app_id: da_KGzIxtmUkVe4
-owner: tadi0781
-package: '.'
-debug: false
-kind: wasmer.io/App.v0
