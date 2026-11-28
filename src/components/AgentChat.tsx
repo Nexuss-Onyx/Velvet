@@ -3,15 +3,11 @@ import {
   AlertCircle,
   ArrowUp,
   ArrowUpLeft,
-  BookOpen,
   Check,
   Copy,
   Download,
   Loader2,
-  PanelLeft,
   Square,
-  Trash2,
-  X,
 } from 'lucide-react';
 import { SubjectEntry } from '../engine/catalog';
 import { ChatTurnMessage } from '../engine/agent/agentLoop';
@@ -23,15 +19,11 @@ import { MarkdownNoteArtifact } from '../engine/agent/tools';
 import { MarkdownView } from './MarkdownView';
 
 interface AgentChatProps {
-  sidebarOpen: boolean;
-  onOpenSidebar: () => void;
   contextBook: SubjectEntry | null;
-  onClearContextBook: () => void;
   messages: ChatTurnMessage[];
   isBusy: boolean;
   onSendMessage: (text: string) => void;
   onStop: () => void;
-  onClearChat: () => void;
 }
 
 function downloadMarkdownFile(note: MarkdownNoteArtifact) {
@@ -102,15 +94,11 @@ function NoteCard({ note }: { note: MarkdownNoteArtifact }) {
 }
 
 export function AgentChat({
-  sidebarOpen,
-  onOpenSidebar,
   contextBook,
-  onClearContextBook,
   messages,
   isBusy,
   onSendMessage,
   onStop,
-  onClearChat,
 }: AgentChatProps) {
   const [input, setInput] = useState('');
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -165,60 +153,8 @@ export function AgentChat({
   return (
     <main
       data-testid="agent-chat-view"
-      className="flex min-w-0 flex-1 flex-col bg-zinc-50/40"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-50/40"
     >
-      {/* Minimal icon-only monochrome top bar */}
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/80 bg-white px-3">
-        <div className="flex min-w-0 items-center gap-2">
-          {!sidebarOpen && (
-            <button
-              type="button"
-              onClick={onOpenSidebar}
-              aria-label="Open sidebar"
-              title="Open sidebar"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
-            >
-              <PanelLeft className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
-            </button>
-          )}
-          {contextBook && (
-            <div
-              data-testid="agent-book-context"
-              className="flex min-w-0 items-center gap-1.5 text-xs text-zinc-600"
-            >
-              <BookOpen className="h-3.5 w-3.5 shrink-0 stroke-[1.75] text-zinc-400" aria-hidden="true" />
-              <span className="truncate">
-                {contextBook.grade} · {contextBook.title}
-              </span>
-              <button
-                type="button"
-                onClick={onClearContextBook}
-                aria-label="Clear active book"
-                title="Clear"
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-900"
-              >
-                <X className="h-3 w-3 stroke-[1.75]" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1">
-          {messages.length > 0 && (
-            <button
-              type="button"
-              onClick={onClearChat}
-              disabled={isBusy}
-              aria-label="Clear chat"
-              title="Clear chat"
-              data-testid="clear-chat-btn"
-              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
-            >
-              <Trash2 className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      </header>
 
       {isEmpty ? (
         <div className="flex flex-1 flex-col items-center justify-center px-4 pb-10">

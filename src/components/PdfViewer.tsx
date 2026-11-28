@@ -9,7 +9,6 @@ import {
   Loader2,
   Maximize2,
   Minus,
-  PanelLeft,
   RotateCw,
   X,
   ZoomIn,
@@ -24,11 +23,9 @@ import { PageExportModal } from './PageExportModal';
 interface PdfViewerProps {
   subject: SubjectEntry | null;
   isActive?: boolean;
-  sidebarOpen: boolean;
-  onOpenSidebar: () => void;
   onMinimizeBook?: () => void;
   onCloseBook: () => void;
-  onPageChange?: (page: number, totalPages: number) => void;
+  onPageChange?: (page: number, totalPages: number, scrollTop: number) => void;
 }
 
 type ViewerStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -42,8 +39,6 @@ const MAX_SCALE = 2.4;
 export function PdfViewer({
   subject,
   isActive = true,
-  sidebarOpen,
-  onOpenSidebar,
   onMinimizeBook,
   onCloseBook,
   onPageChange,
@@ -72,6 +67,9 @@ export function PdfViewer({
   const anchorPageRef = useRef<number>(1);
   const scheduleTimerRef = useRef<number | null>(null);
   const savedScrollTopRef = useRef<number>(0);
+  const savedPageRef = useRef<number>(1);
+  const onPageChangeRef = useRef(onPageChange);
+  onPageChangeRef.current = onPageChange;
 
   scaleRef.current = scale;
 
@@ -289,6 +287,7 @@ export function PdfViewer({
       setCurrentPage(1);
       setPageStates({});
       savedScrollTopRef.current = 0;
+      savedPageRef.current = 1;
       if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = 0;
       }
@@ -365,14 +364,30 @@ export function PdfViewer({
 
   useEffect(() => {
     if (!subject) return;
-    onPageChange?.(currentPage, status === 'ready' ? numPages : 0);
-  }, [subject, status, currentPage, numPages, onPageChange]);
+    savedPageRef.current = currentPage;
+    onPageChangeRef.current?.(currentPage, status === 'ready' ? numPages : 0, savedScrollTopRef.current);
+  }, [subject, status, currentPage, numPages]);
 
   useEffect(() => {
-    if (isActive && scrollContainerRef.current && savedScrollTopRef.current > 0) {
-      scrollContainerRef.current.scrollTop = savedScrollTopRef.current;
-    }
-  }, [isActive]);
+    if (!isActive || status !== 'ready') return;
+    const restore = () => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      if (savedScrollTopRef.current > 0) {
+        container.scrollTop = savedScrollTopRef.current;
+      } else if (savedPageRef.current > 1) {
+        const pageEl = pageContainerRefs.current.get(savedPageRef.current);
+        if (pageEl) {
+          pageEl.scrollIntoView({ behavior: 'auto', block: 'start' });
+          savedScrollTopRef.current = container.scrollTop;
+        }
+      }
+      scheduleAroundAnchor(savedPageRef.current, true);
+    };
+    restore();
+    const raf = window.requestAnimationFrame(restore);
+    return () => window.cancelAnimationFrame(raf);
+  }, [isActive, status, scheduleAroundAnchor]);
 
   // Re-render active window cleanly on zoom change
   useEffect(() => {
@@ -411,6 +426,7 @@ export function PdfViewer({
     }
 
     if (closestPage !== currentPage) {
+      savedPageRef.current = closestPage;
       setCurrentPage(closestPage);
     }
 
@@ -422,11 +438,16 @@ export function PdfViewer({
   const scrollToPage = useCallback(
     (targetPage: number) => {
       const clamped = Math.max(1, Math.min(numPages, targetPage));
+      savedPageRef.current = clamped;
+      const container = scrollContainerRef.current;
       const el = pageContainerRefs.current.get(clamped);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (container && el) {
+        const targetTop = Math.max(0, el.offsetTop - 24);
+        savedScrollTopRef.current = targetTop;
+        container.scrollTop = targetTop;
       }
       setCurrentPage(clamped);
+      onPageChangeRef.current?.(clamped, numPages, savedScrollTopRef.current);
       scheduleAroundAnchor(clamped, true);
     },
     [numPages, scheduleAroundAnchor]
@@ -453,23 +474,17 @@ export function PdfViewer({
       aria-hidden={!isActive}
       className={
         isActive
-          ? 'flex min-w-0 flex-1 flex-col bg-zinc-100'
+          ? 'flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-100'
           : 'hidden'
       }
     >
-      {/* Minimal icon-only monochrome toolbar */}
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/80 bg-white px-3">
-        <div className="flex items-center gap-1">
-          {!sidebarOpen && (
-            <button
-              type="button"
-              onClick={onOpenSidebar}
-              aria-label="Open sidebar"
-              title="Open sidebar"
-              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
-            >
-              <PanelLeft className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
-            </button>
+      {/* Minimal icon-only monochrome reader toolbar */}
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-zinc-200/70 bg-white px-3">
+        <div className="flex min-w-0 items-center gap-2 text-xs text-zinc-500">
+          {subject && (
+            <span className="truncate font-medium text-zinc-600">
+              {subject.grade} · {subject.title}
+            </span>
           )}
         </div>
 
@@ -601,7 +616,7 @@ export function PdfViewer({
             <X className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
           </button>
         </div>
-      </header>
+      </div>
 
       {/* Main Scroll Viewport */}
       <div

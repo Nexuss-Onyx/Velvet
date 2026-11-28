@@ -1,81 +1,205 @@
 import { SubjectEntry } from './catalog';
 import { ActivePageContext } from './agent/agentLoop';
 
-export type WorkspaceTab = 'chat' | 'book';
+export const CHAT_TAB_ID = 'chat' as const;
+export const MAX_OPEN_BOOK_TABS = 8;
+
+export interface BookTabState {
+  book: SubjectEntry;
+  currentPage: number;
+  totalPages: number;
+  scrollTop: number;
+}
 
 export interface WorkspaceState {
-  openBook: SubjectEntry | null;
-  activeTab: WorkspaceTab;
-  pageContext: ActivePageContext | null;
+  activeTabId: string;
+  bookTabs: BookTabState[];
+  lastFocusedBookId: string | null;
 }
 
 export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
-  openBook: null,
-  activeTab: 'chat',
-  pageContext: null,
+  activeTabId: CHAT_TAB_ID,
+  bookTabs: [],
+  lastFocusedBookId: null,
 };
+
+export function getActiveBookTab(state: WorkspaceState): BookTabState | null {
+  if (state.activeTabId === CHAT_TAB_ID) return null;
+  return state.bookTabs.find((tab) => tab.book.id === state.activeTabId) ?? null;
+}
+
+export function getContextBookTab(state: WorkspaceState): BookTabState | null {
+  const active = getActiveBookTab(state);
+  if (active) return active;
+  if (state.lastFocusedBookId) {
+    const focused = state.bookTabs.find((tab) => tab.book.id === state.lastFocusedBookId);
+    if (focused) return focused;
+  }
+  return state.bookTabs[state.bookTabs.length - 1] ?? null;
+}
+
+export function getPageContextForTab(tab: BookTabState | null): ActivePageContext | null {
+  if (!tab) return null;
+  return {
+    page: tab.currentPage,
+    totalPages: tab.totalPages,
+  };
+}
 
 export function selectWorkspaceBook(
   state: WorkspaceState,
   book: SubjectEntry
 ): WorkspaceState {
-  if (state.openBook?.id === book.id) {
+  const existing = state.bookTabs.find((tab) => tab.book.id === book.id);
+  if (existing) {
     return {
       ...state,
-      activeTab: 'book',
+      activeTabId: book.id,
+      lastFocusedBookId: book.id,
     };
   }
+
+  let nextTabs = [...state.bookTabs];
+  if (nextTabs.length >= MAX_OPEN_BOOK_TABS) {
+    const evictIdx = nextTabs.findIndex((t) => t.book.id !== state.activeTabId);
+    if (evictIdx >= 0) {
+      nextTabs.splice(evictIdx, 1);
+    } else {
+      nextTabs = nextTabs.slice(1);
+    }
+  }
+
+  nextTabs.push({
+    book,
+    currentPage: 1,
+    totalPages: 0,
+    scrollTop: 0,
+  });
+
   return {
-    openBook: book,
-    activeTab: 'book',
-    pageContext: { page: 1, totalPages: 0 },
+    activeTabId: book.id,
+    bookTabs: nextTabs,
+    lastFocusedBookId: book.id,
+  };
+}
+
+export function switchToChatTab(state: WorkspaceState): WorkspaceState {
+  if (state.activeTabId === CHAT_TAB_ID) return state;
+  return {
+    ...state,
+    activeTabId: CHAT_TAB_ID,
+  };
+}
+
+export function switchToBookTab(
+  state: WorkspaceState,
+  bookId?: string
+): WorkspaceState {
+  const targetId = bookId ?? state.lastFocusedBookId ?? state.bookTabs[state.bookTabs.length - 1]?.book.id;
+  if (!targetId) return state;
+  const target = state.bookTabs.find((tab) => tab.book.id === targetId);
+  if (!target) return state;
+
+  return {
+    ...state,
+    activeTabId: target.book.id,
+    lastFocusedBookId: target.book.id,
   };
 }
 
 export function minimizeWorkspaceBook(state: WorkspaceState): WorkspaceState {
-  if (!state.openBook) {
-    return { ...state, activeTab: 'chat' };
+  if (state.activeTabId === CHAT_TAB_ID) return state;
+  return {
+    ...state,
+    lastFocusedBookId: state.activeTabId,
+    activeTabId: CHAT_TAB_ID,
+  };
+}
+
+export function closeBookTab(
+  state: WorkspaceState,
+  bookId: string
+): WorkspaceState {
+  const idx = state.bookTabs.findIndex((tab) => tab.book.id === bookId);
+  if (idx === -1) return state;
+
+  const nextTabs = state.bookTabs.filter((tab) => tab.book.id !== bookId);
+
+  let nextActiveTabId = state.activeTabId;
+  if (state.activeTabId === bookId) {
+    if (nextTabs.length > 0) {
+      const fallbackTab = nextTabs[Math.min(idx, nextTabs.length - 1)];
+      nextActiveTabId = fallbackTab.book.id;
+    } else {
+      nextActiveTabId = CHAT_TAB_ID;
+    }
   }
+
+  let nextLastFocused = state.lastFocusedBookId;
+  if (nextLastFocused === bookId) {
+    if (nextActiveTabId !== CHAT_TAB_ID) {
+      nextLastFocused = nextActiveTabId;
+    } else {
+      nextLastFocused = nextTabs[nextTabs.length - 1]?.book.id ?? null;
+    }
+  } else if (nextActiveTabId !== CHAT_TAB_ID) {
+    nextLastFocused = nextActiveTabId;
+  }
+
   return {
-    ...state,
-    activeTab: 'chat',
+    activeTabId: nextActiveTabId,
+    bookTabs: nextTabs,
+    lastFocusedBookId: nextLastFocused,
   };
 }
 
-export function closeWorkspaceBook(): WorkspaceState {
+export function closeOtherBookTabs(
+  state: WorkspaceState,
+  keepBookId: string
+): WorkspaceState {
+  const kept = state.bookTabs.find((tab) => tab.book.id === keepBookId);
+  if (!kept) return state;
+  return {
+    activeTabId: state.activeTabId === CHAT_TAB_ID ? CHAT_TAB_ID : kept.book.id,
+    bookTabs: [kept],
+    lastFocusedBookId: kept.book.id,
+  };
+}
+
+export function closeAllBookTabs(): WorkspaceState {
   return INITIAL_WORKSPACE_STATE;
-}
-
-export function switchToChatTab(state: WorkspaceState): WorkspaceState {
-  return {
-    ...state,
-    activeTab: 'chat',
-  };
-}
-
-export function switchToBookTab(state: WorkspaceState): WorkspaceState {
-  if (!state.openBook) return state;
-  return {
-    ...state,
-    activeTab: 'book',
-  };
 }
 
 export function updateWorkspacePage(
   state: WorkspaceState,
+  bookId: string,
   page: number,
-  totalPages: number
+  totalPages: number,
+  scrollTop?: number
 ): WorkspaceState {
-  if (!state.openBook) return state;
+  const idx = state.bookTabs.findIndex((tab) => tab.book.id === bookId);
+  if (idx === -1) return state;
+
+  const existing = state.bookTabs[idx];
+  const nextScrollTop = scrollTop !== undefined ? scrollTop : existing.scrollTop;
   if (
-    state.pageContext &&
-    state.pageContext.page === page &&
-    state.pageContext.totalPages === totalPages
+    existing.currentPage === page &&
+    existing.totalPages === totalPages &&
+    existing.scrollTop === nextScrollTop
   ) {
     return state;
   }
+
+  const nextTabs = [...state.bookTabs];
+  nextTabs[idx] = {
+    ...existing,
+    currentPage: page,
+    totalPages,
+    scrollTop: nextScrollTop,
+  };
+
   return {
     ...state,
-    pageContext: { page, totalPages },
+    bookTabs: nextTabs,
   };
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AgentChat } from './components/AgentChat';
 import { PdfViewer } from './components/PdfViewer';
 import { SidebarTree } from './components/SidebarTree';
+import { WorkspaceTabBar } from './components/WorkspaceTabBar';
 import { getSeedCatalog, GradeCatalog, SubjectEntry } from './engine/catalog';
 import {
   buildSystemInternalInfo,
@@ -15,7 +16,13 @@ import {
 } from './engine/agent/pdfPageReader';
 import { MarkdownNoteArtifact } from './engine/agent/tools';
 import {
-  closeWorkspaceBook,
+  CHAT_TAB_ID,
+  closeAllBookTabs,
+  closeBookTab,
+  closeOtherBookTabs,
+  getActiveBookTab,
+  getContextBookTab,
+  getPageContextForTab,
   INITIAL_WORKSPACE_STATE,
   minimizeWorkspaceBook,
   selectWorkspaceBook,
@@ -76,10 +83,15 @@ export default function App() {
     };
   }, []);
 
-  const isViewerOpen = Boolean(workspace.openBook && workspace.activeTab === 'book');
+  const activeBookTab = getActiveBookTab(workspace);
+  const contextBookTab = getContextBookTab(workspace);
+  const contextBook = contextBookTab?.book ?? null;
+  const contextPage = getPageContextForTab(contextBookTab);
+  const isViewerOpen = Boolean(activeBookTab);
+
   const systemInternalInfo = buildSystemInternalInfo(
-    workspace.openBook,
-    workspace.pageContext,
+    contextBook,
+    contextPage,
     isViewerOpen
   );
 
@@ -133,23 +145,34 @@ export default function App() {
     }
   }, []);
 
-  const handleSelectBookTab = useCallback(() => {
-    setWorkspace((prev) => switchToBookTab(prev));
+  const handleSelectBookTab = useCallback((bookId: string) => {
+    setWorkspace((prev) => switchToBookTab(prev, bookId));
     if (window.innerWidth < 768) {
       setSidebarOpen(false);
     }
   }, []);
 
-  const handlePageChange = useCallback((page: number, totalPages: number) => {
-    setWorkspace((prev) => updateWorkspacePage(prev, page, totalPages));
-  }, []);
+  const handlePageChangeForBook = useCallback(
+    (bookId: string, page: number, totalPages: number, scrollTop: number) => {
+      setWorkspace((prev) => updateWorkspacePage(prev, bookId, page, totalPages, scrollTop));
+    },
+    []
+  );
 
   const handleMinimizeBook = useCallback(() => {
     setWorkspace((prev) => minimizeWorkspaceBook(prev));
   }, []);
 
-  const handleCloseBook = useCallback(() => {
-    setWorkspace(closeWorkspaceBook());
+  const handleCloseBookTab = useCallback((bookId: string) => {
+    setWorkspace((prev) => closeBookTab(prev, bookId));
+  }, []);
+
+  const handleCloseOtherBookTabs = useCallback((keepBookId: string) => {
+    setWorkspace((prev) => closeOtherBookTabs(prev, keepBookId));
+  }, []);
+
+  const handleCloseAllBookTabs = useCallback(() => {
+    setWorkspace(closeAllBookTabs());
   }, []);
 
   const handleStopAgent = useCallback(() => {
@@ -185,8 +208,8 @@ export default function App() {
           text,
           {
             grades,
-            contextBook: workspace.openBook,
-            contextPage: workspace.pageContext,
+            contextBook,
+            contextPage,
             isViewerOpen,
             readPdfPages: readStreamedPdfPages,
           },
@@ -233,7 +256,7 @@ export default function App() {
         setAgentBusy(false);
       }
     },
-    [agentBusy, grades, workspace.openBook, workspace.pageContext, isViewerOpen]
+    [agentBusy, grades, contextBook, contextPage, isViewerOpen]
   );
 
   return (
@@ -250,43 +273,57 @@ export default function App() {
       <SidebarTree
         grades={grades}
         expandedGrades={expandedGrades}
-        selectedSubject={workspace.openBook}
-        activeTab={workspace.activeTab}
-        currentPage={workspace.pageContext?.page ?? null}
+        bookTabs={workspace.bookTabs}
+        activeTabId={workspace.activeTabId}
         isOpen={sidebarOpen}
         onToggleGrade={handleToggleGrade}
         onSelectSubject={handleSelectSubject}
         onSelectChatTab={handleSelectChatTab}
         onSelectBookTab={handleSelectBookTab}
-        onCloseBook={handleCloseBook}
+        onCloseBookTab={handleCloseBookTab}
         onCloseSidebar={() => setSidebarOpen(false)}
       />
 
-      {workspace.openBook && (
-        <PdfViewer
-          subject={workspace.openBook}
-          isActive={workspace.activeTab === 'book'}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <WorkspaceTabBar
           sidebarOpen={sidebarOpen}
           onOpenSidebar={() => setSidebarOpen(true)}
-          onMinimizeBook={handleMinimizeBook}
-          onCloseBook={handleCloseBook}
-          onPageChange={handlePageChange}
-        />
-      )}
-
-      {workspace.activeTab === 'chat' && (
-        <AgentChat
-          sidebarOpen={sidebarOpen}
-          onOpenSidebar={() => setSidebarOpen(true)}
-          contextBook={workspace.openBook}
-          onClearContextBook={handleCloseBook}
-          messages={messages}
-          isBusy={agentBusy}
-          onSendMessage={handleSendMessage}
-          onStop={handleStopAgent}
+          activeTabId={workspace.activeTabId}
+          bookTabs={workspace.bookTabs}
+          hasMessages={messages.length > 0}
+          isChatBusy={agentBusy}
+          onSelectChatTab={handleSelectChatTab}
+          onSelectBookTab={handleSelectBookTab}
+          onMinimizeActiveBook={handleMinimizeBook}
+          onCloseBookTab={handleCloseBookTab}
+          onCloseOtherBookTabs={handleCloseOtherBookTabs}
+          onCloseAllBookTabs={handleCloseAllBookTabs}
           onClearChat={handleClearChat}
         />
-      )}
+
+        {workspace.bookTabs.map((tab) => (
+          <PdfViewer
+            key={tab.book.id}
+            subject={tab.book}
+            isActive={workspace.activeTabId === tab.book.id}
+            onMinimizeBook={handleMinimizeBook}
+            onCloseBook={() => handleCloseBookTab(tab.book.id)}
+            onPageChange={(page, totalPages, scrollTop) =>
+              handlePageChangeForBook(tab.book.id, page, totalPages, scrollTop)
+            }
+          />
+        ))}
+
+        {workspace.activeTabId === CHAT_TAB_ID && (
+          <AgentChat
+            contextBook={contextBook}
+            messages={messages}
+            isBusy={agentBusy}
+            onSendMessage={handleSendMessage}
+            onStop={handleStopAgent}
+          />
+        )}
+      </div>
     </div>
   );
 }
