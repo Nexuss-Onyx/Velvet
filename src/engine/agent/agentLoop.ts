@@ -113,19 +113,39 @@ async function defaultCallModel(
   },
   signal: AbortSignal
 ): Promise<AgentApiResponse> {
-  const res = await fetch('/api/agent', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const maxAttempts = 2;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await fetch('/api/agent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    });
 
-  if (!res.ok) {
-    const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(errBody?.error || `Request failed (${res.status})`);
+    if (res.ok) {
+      return (await res.json()) as AgentApiResponse;
+    }
+
+    const isRetryable = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+    if (!isRetryable || attempt === maxAttempts - 1 || signal.aborted) {
+      const errBody = (await res.json().catch(() => null)) as { error?: string } | null;
+      throw new Error(errBody?.error || `Request failed (${res.status})`);
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, 500 * (attempt + 1));
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(new DOMException('Aborted', 'AbortError'));
+        },
+        { once: true }
+      );
+    });
   }
 
-  return (await res.json()) as AgentApiResponse;
+  throw new Error('Request failed');
 }
 
 const MAX_AGENT_ITERATIONS = 8;

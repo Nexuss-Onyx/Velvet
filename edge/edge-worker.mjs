@@ -374,11 +374,37 @@ async function handleRequest(request) {
         return jsonResponse({ error: 'Invalid agent request payload.' }, 400);
       }
 
-      const buildGeminiBody = (modelName) => {
+      const EDGE_MODELS = [
+        { id: 'gemini-3.5-flash-lite', supportsThinking: true, thinkingLow: false },
+        { id: 'gemini-3.1-flash-lite', supportsThinking: true, thinkingLow: false },
+        { id: 'gemini-4-hydrogen', supportsThinking: true, thinkingLow: true },
+        { id: 'gemini-3.8-flash', supportsThinking: true, thinkingLow: false },
+        { id: 'gemini-3.6-flash', supportsThinking: true, thinkingLow: false },
+        { id: 'gemini-3-flash-preview', supportsThinking: true, thinkingLow: false },
+        { id: 'gemini-2.5-flash-lite', supportsThinking: false, thinkingLow: false },
+        { id: 'gemini-2.5-flash', supportsThinking: false, thinkingLow: false },
+      ];
+
+      const sanitizeEdgeContents = (contents, supportsThinking) => {
+        if (supportsThinking) return contents;
+        return contents.map((item) => {
+          if (!item || !Array.isArray(item.parts)) return item;
+          const parts = item.parts
+            .filter((p) => !p?.thought)
+            .map((p) => {
+              if (!p || !('thoughtSignature' in p)) return p;
+              const { thoughtSignature: _ignored, ...rest } = p;
+              return rest;
+            });
+          return { ...item, parts: parts.length > 0 ? parts : [{ text: ' ' }] };
+        });
+      };
+
+      const buildGeminiBody = (spec) => {
         const b = {
-          contents: body.contents,
+          contents: sanitizeEdgeContents(body.contents, spec.supportsThinking),
         };
-        if (modelName === 'gemini-4-hydrogen') {
+        if (spec.thinkingLow) {
           b.generationConfig = { thinkingConfig: { thinkingLevel: 'LOW' } };
         }
         if (typeof body.systemInstruction === 'string' && body.systemInstruction) {
@@ -390,32 +416,57 @@ async function handleRequest(request) {
         return b;
       };
 
-      const modelSequence = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const edgeCooldowns = (globalThis.__EDGE_MODEL_COOLDOWNS__ ??= new Map());
+      const now = Date.now();
+      const ordered = [
+        ...EDGE_MODELS.filter((m) => (edgeCooldowns.get(m.id) || 0) <= now),
+        ...EDGE_MODELS.filter((m) => (edgeCooldowns.get(m.id) || 0) > now).sort(
+          (a, b) => (edgeCooldowns.get(a.id) || 0) - (edgeCooldowns.get(b.id) || 0)
+        ),
+      ];
+
       let data = null;
       let upstreamOk = false;
       let upstreamStatus = 502;
-      for (let attempt = 0; attempt < modelSequence.length; attempt++) {
-        const modelName = modelSequence[attempt];
+      for (let attempt = 0; attempt < ordered.length; attempt++) {
+        const spec = ordered[attempt];
         const upstream = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${spec.id}:generateContent`,
           {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'x-goog-api-key': apiKey,
             },
-            body: JSON.stringify(buildGeminiBody(modelName)),
+            body: JSON.stringify(buildGeminiBody(spec)),
           }
         );
         upstreamStatus = upstream.status;
         data = await upstream.json();
         if (upstream.ok) {
+          edgeCooldowns.delete(spec.id);
           upstreamOk = true;
           break;
         }
-        const retryable = upstream.status === 429 || upstream.status === 503;
-        if (!retryable || attempt === modelSequence.length - 1) break;
-        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        const errMsg = data?.error?.message || '';
+        const isAuthError =
+          upstream.status === 401 ||
+          upstream.status === 403 ||
+          /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(errMsg);
+        if (isAuthError) break;
+
+        const isDaily = /per[\s_-]*day|daily|rpd|requestsperday/i.test(errMsg);
+        const cooldownMs =
+          upstream.status === 429
+            ? isDaily
+              ? 15 * 60_000
+              : 62_000
+            : upstream.status === 404
+              ? 5 * 60_000
+              : 15_000;
+        edgeCooldowns.set(spec.id, Date.now() + cooldownMs);
+
+        if (attempt === ordered.length - 1) break;
       }
 
       if (!upstreamOk) {

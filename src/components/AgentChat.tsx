@@ -2,12 +2,12 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUp,
+  ArrowUpLeft,
   BookOpen,
   Check,
   Copy,
   Download,
   Loader2,
-  MessageSquare,
   PanelLeft,
   Square,
   Trash2,
@@ -15,6 +15,10 @@ import {
 } from 'lucide-react';
 import { SubjectEntry } from '../engine/catalog';
 import { ChatTurnMessage } from '../engine/agent/agentLoop';
+import {
+  getChatComposerPlaceholder,
+  getPromptSuggestions,
+} from '../engine/agent/promptSuggestions';
 import { MarkdownNoteArtifact } from '../engine/agent/tools';
 import { MarkdownView } from './MarkdownView';
 
@@ -144,7 +148,19 @@ export function AgentChat({
     }
   };
 
+  const handleDraftSuggestion = (draft: string) => {
+    setInput(draft);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(draft.length, draft.length);
+    });
+  };
+
   const isEmpty = messages.length === 0;
+  const placeholder = getChatComposerPlaceholder(contextBook);
+  const suggestions = getPromptSuggestions(contextBook);
 
   return (
     <main
@@ -205,17 +221,22 @@ export function AgentChat({
       </header>
 
       {isEmpty ? (
-        <div className="flex flex-1 flex-col items-center justify-center px-4 pb-12">
+        <div className="flex flex-1 flex-col items-center justify-center px-4 pb-10">
           <div className="w-full max-w-xl">
-            <div className="mb-6 flex justify-center">
-              <MessageSquare
-                className="h-8 w-8 stroke-[1.25] text-zinc-300"
-                aria-hidden="true"
-              />
+            <div className="mb-6 text-center">
+              <h1 className="text-[19px] font-semibold tracking-tight text-zinc-900">
+                {contextBook ? contextBook.title : 'Digital-Lib'}
+              </h1>
+              <p className="mt-1.5 text-[13.5px] text-zinc-500">
+                {contextBook
+                  ? `${contextBook.grade} · Ask questions, summarize pages, or draft study notes.`
+                  : 'Select a textbook from the sidebar or start a study prompt below.'}
+              </p>
             </div>
+
             <form
               onSubmit={handleSubmit}
-              className="flex items-end gap-2 rounded-xl border border-zinc-300 bg-white p-2 shadow-xs focus-within:border-zinc-900"
+              className="flex items-end gap-2 rounded-2xl border border-zinc-200/90 bg-white p-2 shadow-sm transition-colors focus-within:border-zinc-900"
             >
               <textarea
                 ref={textareaRef}
@@ -223,9 +244,10 @@ export function AgentChat({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
+                placeholder={placeholder}
                 aria-label="Message"
                 data-testid="agent-chat-input"
-                className="mono-scroll max-h-36 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-[14px] leading-relaxed text-zinc-900 focus:outline-none"
+                className="mono-scroll max-h-36 min-h-9 flex-1 resize-none bg-transparent px-2.5 py-1.5 text-[14px] leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
               />
               <button
                 type={isBusy ? 'button' : 'submit'}
@@ -233,7 +255,7 @@ export function AgentChat({
                 disabled={!isBusy && !input.trim()}
                 aria-label={isBusy ? 'Stop response' : 'Send message'}
                 data-testid="agent-chat-submit"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-zinc-900 text-white transition-colors hover:bg-zinc-800 disabled:bg-zinc-200 disabled:text-zinc-400 focus-visible:outline-2 focus-visible:outline-zinc-900"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-900 text-white transition-colors hover:bg-zinc-800 disabled:bg-zinc-100 disabled:text-zinc-400 focus-visible:outline-2 focus-visible:outline-zinc-900"
               >
                 {isBusy ? (
                   <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -242,6 +264,34 @@ export function AgentChat({
                 )}
               </button>
             </form>
+
+            <div
+              data-testid="prompt-suggestions"
+              className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2"
+            >
+              {suggestions.map((suggestion) => (
+                <button
+                  key={suggestion.id}
+                  type="button"
+                  onClick={() => handleDraftSuggestion(suggestion.draft)}
+                  data-testid={`prompt-suggestion-${suggestion.id}`}
+                  className="group flex items-start justify-between gap-2.5 rounded-xl border border-zinc-200/80 bg-white/80 px-3.5 py-2.5 text-left transition-all hover:border-zinc-400 hover:bg-white focus-visible:outline-2 focus-visible:outline-zinc-900"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium text-zinc-900">
+                      {suggestion.label}
+                    </div>
+                    <div className="mt-0.5 truncate text-[12px] text-zinc-400 transition-colors group-hover:text-zinc-500">
+                      {suggestion.draft}
+                    </div>
+                  </div>
+                  <ArrowUpLeft
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 stroke-[1.75] text-zinc-300 transition-colors group-hover:text-zinc-700"
+                    aria-hidden="true"
+                  />
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       ) : (
@@ -305,9 +355,10 @@ export function AgentChat({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
+                placeholder={placeholder}
                 aria-label="Message"
                 data-testid="agent-chat-input"
-                className="mono-scroll max-h-36 min-h-9 flex-1 resize-none bg-transparent px-2 py-1.5 text-[14px] leading-relaxed text-zinc-900 focus:outline-none"
+                className="mono-scroll max-h-36 min-h-9 flex-1 resize-none bg-transparent px-2.5 py-1.5 text-[14px] leading-relaxed text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
               />
               <button
                 type={isBusy ? 'button' : 'submit'}

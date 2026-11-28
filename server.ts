@@ -13,6 +13,12 @@ import {
   isValidLibraryPath,
   SYSTEM_PREFIX,
 } from './src/engine/catalog';
+import {
+  extractCleanGeminiError,
+  GeminiModelRouter,
+  GeminiModelSpec,
+  sanitizeContentsForModel,
+} from './src/engine/agent/modelRouter';
 import { createWasmBlockDirectory, BlockDirectory } from './src/engine/wasmPager';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -95,6 +101,7 @@ class ServerRangeCache {
 
 const serverCache = new ServerRangeCache(SERVER_MAX_BLOCKS);
 const metaCache = new Map<string, MetaCacheEntry>();
+const agentModelRouter = new GeminiModelRouter();
 let catalogCache: { data: GradeCatalog[]; expiresAt: number } | null = null;
 
 async function resolveCatalog(): Promise<GradeCatalog[]> {
@@ -383,17 +390,6 @@ async function startServer() {
       return;
     }
 
-    const extractCleanError = (err: unknown): string => {
-      const raw = err instanceof Error ? err.message : 'Agent request failed';
-      try {
-        const parsed = JSON.parse(raw) as { error?: { message?: string } };
-        if (parsed?.error?.message) return parsed.error.message;
-      } catch {
-        // Not nested JSON
-      }
-      return raw;
-    };
-
     try {
       const ai = new GoogleGenAI({
         apiKey,
@@ -404,11 +400,16 @@ async function startServer() {
         },
       });
 
-      const buildParams = (modelName: string): Parameters<typeof ai.models.generateContent>[0] => ({
-        model: modelName,
-        contents: body.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
+      const buildParams = (
+        spec: GeminiModelSpec
+      ): Parameters<typeof ai.models.generateContent>[0] => ({
+        model: spec.id,
+        contents: sanitizeContentsForModel(
+          body.contents!,
+          spec.supportsThinkingLevel
+        ) as Parameters<typeof ai.models.generateContent>[0]['contents'],
         config: {
-          ...(modelName === 'gemini-4-hydrogen'
+          ...(spec.preferredThinkingLevel === 'LOW'
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
             : {}),
           systemInstruction:
@@ -422,30 +423,17 @@ async function startServer() {
         },
       });
 
-      const candidates = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
-      let lastErr: unknown;
-      for (let attempt = 0; attempt < candidates.length; attempt++) {
-        try {
-          const response = await ai.models.generateContent(buildParams(candidates[attempt]));
-          res.json({
-            text: response.text ?? '',
-            functionCalls: response.functionCalls ?? [],
-            modelContent: response.candidates?.[0]?.content ?? null,
-          });
-          return;
-        } catch (err) {
-          lastErr = err;
-          const msg = extractCleanError(err);
-          const isTransient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand/i.test(msg);
-          if (!isTransient || attempt === candidates.length - 1) {
-            throw err;
-          }
-          await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
-        }
-      }
-      throw lastErr;
+      const { result: response } = await agentModelRouter.execute((spec) =>
+        ai.models.generateContent(buildParams(spec))
+      );
+
+      res.json({
+        text: response.text ?? '',
+        functionCalls: response.functionCalls ?? [],
+        modelContent: response.candidates?.[0]?.content ?? null,
+      });
     } catch (err) {
-      res.status(502).json({ error: extractCleanError(err) });
+      res.status(502).json({ error: extractCleanGeminiError(err) });
     }
   });
 
