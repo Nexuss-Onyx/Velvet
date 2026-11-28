@@ -8,6 +8,7 @@ import {
   Download,
   Loader2,
   Maximize2,
+  Minus,
   PanelLeft,
   RotateCw,
   X,
@@ -22,9 +23,12 @@ import { PageExportModal } from './PageExportModal';
 
 interface PdfViewerProps {
   subject: SubjectEntry | null;
+  isActive?: boolean;
   sidebarOpen: boolean;
   onOpenSidebar: () => void;
+  onMinimizeBook?: () => void;
   onCloseBook: () => void;
+  onPageChange?: (page: number, totalPages: number) => void;
 }
 
 type ViewerStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -35,7 +39,15 @@ const MAX_RESIDENT_CANVASES = 14;
 const MIN_SCALE = 0.6;
 const MAX_SCALE = 2.4;
 
-export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: PdfViewerProps) {
+export function PdfViewer({
+  subject,
+  isActive = true,
+  sidebarOpen,
+  onOpenSidebar,
+  onMinimizeBook,
+  onCloseBook,
+  onPageChange,
+}: PdfViewerProps) {
   const [status, setStatus] = useState<ViewerStatus>('idle');
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
@@ -59,6 +71,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
   const scaleRef = useRef<number>(scale);
   const anchorPageRef = useRef<number>(1);
   const scheduleTimerRef = useRef<number | null>(null);
+  const savedScrollTopRef = useRef<number>(0);
 
   scaleRef.current = scale;
 
@@ -275,6 +288,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
       setNumPages(0);
       setCurrentPage(1);
       setPageStates({});
+      savedScrollTopRef.current = 0;
       if (scrollContainerRef.current) {
         scrollContainerRef.current.scrollTop = 0;
       }
@@ -349,6 +363,17 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
     };
   }, [subject, reloadNonce, scheduleAroundAnchor]);
 
+  useEffect(() => {
+    if (!subject) return;
+    onPageChange?.(currentPage, status === 'ready' ? numPages : 0);
+  }, [subject, status, currentPage, numPages, onPageChange]);
+
+  useEffect(() => {
+    if (isActive && scrollContainerRef.current && savedScrollTopRef.current > 0) {
+      scrollContainerRef.current.scrollTop = savedScrollTopRef.current;
+    }
+  }, [isActive]);
+
   // Re-render active window cleanly on zoom change
   useEffect(() => {
     if (status !== 'ready' || !handleRef.current) return;
@@ -365,7 +390,9 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
   // Track visible page anchor via scroll geometry + lazy trigger
   const handleScroll = useCallback(() => {
     const container = scrollContainerRef.current;
-    if (!container || status !== 'ready' || numPages === 0) return;
+    if (!container || status !== 'ready' || numPages === 0 || !isActive) return;
+
+    savedScrollTopRef.current = container.scrollTop;
 
     const containerRect = container.getBoundingClientRect();
     const midY = containerRect.top + containerRect.height * 0.4;
@@ -390,7 +417,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
     if (closestPage !== anchorPageRef.current || closestPage > INITIAL_PREFETCH_PAGES - 2) {
       scheduleAroundAnchor(closestPage, false);
     }
-  }, [status, numPages, currentPage, scheduleAroundAnchor]);
+  }, [status, numPages, currentPage, isActive, scheduleAroundAnchor]);
 
   const scrollToPage = useCallback(
     (targetPage: number) => {
@@ -422,9 +449,16 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
   const pageHeightPx = Math.floor(baseDims.height * scale);
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-zinc-100">
+    <main
+      aria-hidden={!isActive}
+      className={
+        isActive
+          ? 'flex min-w-0 flex-1 flex-col bg-zinc-100'
+          : 'hidden'
+      }
+    >
       {/* Minimal icon-only monochrome toolbar */}
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-3">
+      <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/80 bg-white px-3">
         <div className="flex items-center gap-1">
           {!sidebarOpen && (
             <button
@@ -432,7 +466,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
               onClick={onOpenSidebar}
               aria-label="Open sidebar"
               title="Open sidebar"
-              className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
             >
               <PanelLeft className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
             </button>
@@ -446,7 +480,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
             onClick={() => scrollToPage(currentPage - 1)}
             aria-label="Previous page"
             title="Previous page"
-            className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
           >
             <ChevronUp className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
           </button>
@@ -466,12 +500,12 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
             onClick={() => scrollToPage(currentPage + 1)}
             aria-label="Next page"
             title="Next page"
-            className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
           >
             <ChevronDown className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
           </button>
 
-          <div className="mx-1 h-4 w-px bg-zinc-200" aria-hidden="true" />
+          <div className="mx-1 h-4 w-px bg-zinc-200/80" aria-hidden="true" />
 
           <button
             type="button"
@@ -479,7 +513,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
             onClick={() => setScale((s) => Math.max(MIN_SCALE, Number((s - 0.15).toFixed(2))))}
             aria-label="Zoom out"
             title="Zoom out"
-            className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
           >
             <ZoomOut className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
           </button>
@@ -490,7 +524,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
             onClick={() => setScale((s) => Math.min(MAX_SCALE, Number((s + 0.15).toFixed(2))))}
             aria-label="Zoom in"
             title="Zoom in"
-            className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
           >
             <ZoomIn className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
           </button>
@@ -501,12 +535,12 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
             onClick={handleFitWidth}
             aria-label="Fit width"
             title="Fit width"
-            className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
           >
             <Maximize2 className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden="true" />
           </button>
 
-          <div className="mx-1 h-4 w-px bg-zinc-200" aria-hidden="true" />
+          <div className="mx-1 h-4 w-px bg-zinc-200/80" aria-hidden="true" />
 
           <button
             type="button"
@@ -515,7 +549,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
             aria-label="Export pages as JPG zip"
             title="Export pages as JPG zip"
             data-testid="open-export-modal"
-            className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
           >
             <Camera className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
           </button>
@@ -526,7 +560,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
               download={subject.fileName}
               aria-label={`Download ${subject.title}`}
               title={`Download ${subject.title}`}
-              className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
             >
               <Download className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
             </a>
@@ -535,13 +569,26 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
               type="button"
               disabled
               aria-label="Download PDF"
-              className="flex h-8 w-8 items-center justify-center rounded text-zinc-300"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-300"
             >
               <Download className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
             </button>
           )}
 
-          <div className="mx-1 h-4 w-px bg-zinc-200" aria-hidden="true" />
+          <div className="mx-1 h-4 w-px bg-zinc-200/80" aria-hidden="true" />
+
+          {onMinimizeBook && (
+            <button
+              type="button"
+              onClick={onMinimizeBook}
+              aria-label="Minimize book"
+              title="Minimize"
+              data-testid="minimize-pdf-viewer"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            >
+              <Minus className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -549,7 +596,7 @@ export function PdfViewer({ subject, sidebarOpen, onOpenSidebar, onCloseBook }: 
             aria-label="Close book"
             title="Close"
             data-testid="close-pdf-viewer"
-            className="flex h-8 w-8 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
           >
             <X className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
           </button>

@@ -43,9 +43,28 @@ export interface AgentStreamPorts {
   onNote?: (note: MarkdownNoteArtifact) => void;
 }
 
+export interface ActivePageContext {
+  page: number;
+  totalPages: number;
+}
+
+export interface SystemInternalInfo {
+  selectedBook: {
+    id: string;
+    grade: string;
+    title: string;
+    path: string;
+  } | null;
+  viewerOpen: boolean;
+  currentPage: number | null;
+  totalPages: number | null;
+}
+
 export interface AgentLoopDeps {
   grades: GradeCatalog[];
   contextBook: SubjectEntry | null;
+  contextPage?: ActivePageContext | null;
+  isViewerOpen?: boolean;
   readPdfPages: (
     path: string,
     startPage: number,
@@ -89,10 +108,41 @@ export function trimToolResultText(text: string, maxChars = MAX_TOOL_TEXT_CHARS)
   return `${head}\n\n[truncated ${text.length - maxChars} chars to stay within tool budget]`;
 }
 
-export function buildSystemInstruction(contextBook: SubjectEntry | null): string {
+export function buildSystemInternalInfo(
+  contextBook: SubjectEntry | null,
+  contextPage: ActivePageContext | null = null,
+  isViewerOpen = false
+): SystemInternalInfo {
+  return {
+    selectedBook: contextBook
+      ? {
+          id: contextBook.id,
+          grade: contextBook.grade,
+          title: contextBook.title,
+          path: contextBook.path,
+        }
+      : null,
+    viewerOpen: Boolean(contextBook && isViewerOpen),
+    currentPage: contextBook && contextPage && contextPage.page > 0 ? contextPage.page : null,
+    totalPages:
+      contextBook && contextPage && contextPage.totalPages > 0 ? contextPage.totalPages : null,
+  };
+}
+
+export function buildSystemInstruction(
+  contextBook: SubjectEntry | null,
+  contextPage: ActivePageContext | null = null,
+  isViewerOpen = false
+): string {
   const skillBlock = buildSkillPromptSection(BUILTIN_SKILLS);
-  const bookContext = contextBook
-    ? `Active textbook context: "${contextBook.grade} — ${contextBook.title}" (path: "${contextBook.path}"). If the user refers to "this book", "the book", or asks for notes without specifying another book, use this path.`
+  const info = buildSystemInternalInfo(contextBook, contextPage, isViewerOpen);
+  const pageDetail = info.currentPage
+    ? info.totalPages
+      ? ` Currently visible / last viewed page: Page ${info.currentPage} of ${info.totalPages} (viewer ${info.viewerOpen ? 'open' : 'closed'}).`
+      : ` Currently visible / last viewed page: Page ${info.currentPage} (viewer ${info.viewerOpen ? 'open' : 'closed'}).`
+    : '';
+  const bookContext = info.selectedBook
+    ? `Active textbook context: "${info.selectedBook.grade} — ${info.selectedBook.title}" (path: "${info.selectedBook.path}").${pageDetail} If the user refers to "this book", "the book", "this page", "current page", or asks for notes without specifying another book or page, use this path and page.`
     : 'No textbook is currently open in the viewer. If the user asks about a subject or grade, locate it via search_library.';
 
   return [
@@ -170,7 +220,11 @@ export async function runAgentTurn(
     parts: [{ text: userText }],
   });
 
-  const systemInstruction = buildSystemInstruction(deps.contextBook);
+  const systemInstruction = buildSystemInstruction(
+    deps.contextBook,
+    deps.contextPage ?? null,
+    deps.isViewerOpen ?? false
+  );
   const callModel = deps.callModel ?? defaultCallModel;
   const repetition = new ToolRepetitionDetector(2);
   const collectedNotes: MarkdownNoteArtifact[] = [];

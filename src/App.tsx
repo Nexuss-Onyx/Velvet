@@ -3,20 +3,40 @@ import { AgentChat } from './components/AgentChat';
 import { PdfViewer } from './components/PdfViewer';
 import { SidebarTree } from './components/SidebarTree';
 import { getSeedCatalog, GradeCatalog, SubjectEntry } from './engine/catalog';
-import { ChatTurnMessage, runAgentTurn } from './engine/agent/agentLoop';
+import {
+  buildSystemInternalInfo,
+  ChatTurnMessage,
+  runAgentTurn,
+  SystemInternalInfo,
+} from './engine/agent/agentLoop';
 import {
   disposeCachedAgentPdfHandles,
   readStreamedPdfPages,
 } from './engine/agent/pdfPageReader';
 import { MarkdownNoteArtifact } from './engine/agent/tools';
+import {
+  closeWorkspaceBook,
+  INITIAL_WORKSPACE_STATE,
+  minimizeWorkspaceBook,
+  selectWorkspaceBook,
+  switchToBookTab,
+  switchToChatTab,
+  updateWorkspacePage,
+  WorkspaceState,
+} from './engine/workspaceTabs';
+
+declare global {
+  interface Window {
+    __DIGITAL_LIB_SYSTEM__?: SystemInternalInfo;
+  }
+}
 
 export default function App() {
   const [grades, setGrades] = useState<GradeCatalog[]>(() => getSeedCatalog());
   const [expandedGrades, setExpandedGrades] = useState<Set<string>>(
     () => new Set(['Grade 1'])
   );
-  const [selectedSubject, setSelectedSubject] = useState<SubjectEntry | null>(null);
-  const [contextBook, setContextBook] = useState<SubjectEntry | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceState>(INITIAL_WORKSPACE_STATE);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
@@ -56,6 +76,40 @@ export default function App() {
     };
   }, []);
 
+  const isViewerOpen = Boolean(workspace.openBook && workspace.activeTab === 'book');
+  const systemInternalInfo = buildSystemInternalInfo(
+    workspace.openBook,
+    workspace.pageContext,
+    isViewerOpen
+  );
+
+  useEffect(() => {
+    window.__DIGITAL_LIB_SYSTEM__ = systemInternalInfo;
+    const ds = document.body.dataset;
+    if (systemInternalInfo.selectedBook) {
+      ds.selectedBookId = systemInternalInfo.selectedBook.id;
+      ds.selectedBookTitle = systemInternalInfo.selectedBook.title;
+      ds.selectedBookGrade = systemInternalInfo.selectedBook.grade;
+      ds.selectedBookPath = systemInternalInfo.selectedBook.path;
+    } else {
+      delete ds.selectedBookId;
+      delete ds.selectedBookTitle;
+      delete ds.selectedBookGrade;
+      delete ds.selectedBookPath;
+    }
+    ds.viewerOpen = String(systemInternalInfo.viewerOpen);
+    if (systemInternalInfo.currentPage !== null) {
+      ds.currentPage = String(systemInternalInfo.currentPage);
+    } else {
+      delete ds.currentPage;
+    }
+    if (systemInternalInfo.totalPages !== null) {
+      ds.totalPages = String(systemInternalInfo.totalPages);
+    } else {
+      delete ds.totalPages;
+    }
+  }, [systemInternalInfo]);
+
   const handleToggleGrade = useCallback((grade: string) => {
     setExpandedGrades((prev) => {
       const next = new Set(prev);
@@ -66,15 +120,36 @@ export default function App() {
   }, []);
 
   const handleSelectSubject = useCallback((subject: SubjectEntry) => {
-    setSelectedSubject(subject);
-    setContextBook(subject);
+    setWorkspace((prev) => selectWorkspaceBook(prev, subject));
     if (window.innerWidth < 768) {
       setSidebarOpen(false);
     }
   }, []);
 
+  const handleSelectChatTab = useCallback(() => {
+    setWorkspace((prev) => switchToChatTab(prev));
+    if (window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
+  const handleSelectBookTab = useCallback(() => {
+    setWorkspace((prev) => switchToBookTab(prev));
+    if (window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
+  const handlePageChange = useCallback((page: number, totalPages: number) => {
+    setWorkspace((prev) => updateWorkspacePage(prev, page, totalPages));
+  }, []);
+
+  const handleMinimizeBook = useCallback(() => {
+    setWorkspace((prev) => minimizeWorkspaceBook(prev));
+  }, []);
+
   const handleCloseBook = useCallback(() => {
-    setSelectedSubject(null);
+    setWorkspace(closeWorkspaceBook());
   }, []);
 
   const handleStopAgent = useCallback(() => {
@@ -110,7 +185,9 @@ export default function App() {
           text,
           {
             grades,
-            contextBook,
+            contextBook: workspace.openBook,
+            contextPage: workspace.pageContext,
+            isViewerOpen,
             readPdfPages: readStreamedPdfPages,
           },
           {
@@ -127,7 +204,12 @@ export default function App() {
           id: `a-${Date.now()}`,
           role: 'assistant',
           text: result.text,
-          notes: result.notes.length > 0 ? result.notes : streamedNotes.length > 0 ? streamedNotes : undefined,
+          notes:
+            result.notes.length > 0
+              ? result.notes
+              : streamedNotes.length > 0
+                ? streamedNotes
+                : undefined,
         };
         setMessages((prev) => [...prev, assistantMsg]);
       } catch (err) {
@@ -151,34 +233,53 @@ export default function App() {
         setAgentBusy(false);
       }
     },
-    [agentBusy, grades, contextBook]
+    [agentBusy, grades, workspace.openBook, workspace.pageContext, isViewerOpen]
   );
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-white text-zinc-900">
+    <div
+      className="flex h-screen w-screen overflow-hidden bg-white text-zinc-900"
+      data-selected-book-id={systemInternalInfo.selectedBook?.id ?? ''}
+      data-selected-book-title={systemInternalInfo.selectedBook?.title ?? ''}
+      data-selected-book-grade={systemInternalInfo.selectedBook?.grade ?? ''}
+      data-selected-book-path={systemInternalInfo.selectedBook?.path ?? ''}
+      data-viewer-open={String(systemInternalInfo.viewerOpen)}
+      data-current-page={systemInternalInfo.currentPage ?? ''}
+      data-total-pages={systemInternalInfo.totalPages ?? ''}
+    >
       <SidebarTree
         grades={grades}
         expandedGrades={expandedGrades}
-        selectedSubject={selectedSubject}
+        selectedSubject={workspace.openBook}
+        activeTab={workspace.activeTab}
+        currentPage={workspace.pageContext?.page ?? null}
         isOpen={sidebarOpen}
         onToggleGrade={handleToggleGrade}
         onSelectSubject={handleSelectSubject}
+        onSelectChatTab={handleSelectChatTab}
+        onSelectBookTab={handleSelectBookTab}
+        onCloseBook={handleCloseBook}
         onCloseSidebar={() => setSidebarOpen(false)}
       />
 
-      {selectedSubject ? (
+      {workspace.openBook && (
         <PdfViewer
-          subject={selectedSubject}
+          subject={workspace.openBook}
+          isActive={workspace.activeTab === 'book'}
           sidebarOpen={sidebarOpen}
           onOpenSidebar={() => setSidebarOpen(true)}
+          onMinimizeBook={handleMinimizeBook}
           onCloseBook={handleCloseBook}
+          onPageChange={handlePageChange}
         />
-      ) : (
+      )}
+
+      {workspace.activeTab === 'chat' && (
         <AgentChat
           sidebarOpen={sidebarOpen}
           onOpenSidebar={() => setSidebarOpen(true)}
-          contextBook={contextBook}
-          onClearContextBook={() => setContextBook(null)}
+          contextBook={workspace.openBook}
+          onClearContextBook={handleCloseBook}
           messages={messages}
           isBusy={agentBusy}
           onSendMessage={handleSendMessage}

@@ -10,7 +10,13 @@ import {
   shouldUseOcrFallback,
   validateReadPdfArgs,
 } from './tools';
-import { runAgentTurn, ToolRepetitionDetector, trimToolResultText } from './agentLoop';
+import {
+  buildSystemInstruction,
+  buildSystemInternalInfo,
+  runAgentTurn,
+  ToolRepetitionDetector,
+  trimToolResultText,
+} from './agentLoop';
 
 test('parseSkillMarkdown handles folded and literal YAML blocks', () => {
   const raw = `\uFEFF---\r\nname: ocr-reader\r\ndescription: >\r\n  Reads scanned\r\n  PDF pages\r\ntriggers: ocr, scan\r\n---\r\n# Steps\r\n1. Inspect image.\r\n`;
@@ -182,4 +188,32 @@ test('runAgentTurn executes read_pdf_pages with OCR image attachment and create_
   assert.deepEqual(notesEmitted, ['Grade 9 Biology — Unit 1']);
   assert.equal(result.notes.length, 1);
   assert.match(result.text, /Page 1/);
+});
+
+test('buildSystemInternalInfo and buildSystemInstruction include selected book and active page', () => {
+  const emptyInfo = buildSystemInternalInfo(null, null, false);
+  assert.deepEqual(emptyInfo, {
+    selectedBook: null,
+    viewerOpen: false,
+    currentPage: null,
+    totalPages: null,
+  });
+
+  const bio = {
+    id: 'Source/System/Grade 9/Biology.pdf',
+    title: 'Biology',
+    fileName: 'Biology.pdf',
+    path: 'Source/System/Grade 9/Biology.pdf',
+    grade: 'Grade 9',
+    gradeNumber: 9,
+  };
+  const activeInfo = buildSystemInternalInfo(bio, { page: 14, totalPages: 148 }, true);
+  assert.equal(activeInfo.selectedBook?.title, 'Biology');
+  assert.equal(activeInfo.viewerOpen, true);
+  assert.equal(activeInfo.currentPage, 14);
+  assert.equal(activeInfo.totalPages, 148);
+
+  const instruction = buildSystemInstruction(bio, { page: 14, totalPages: 148 }, true);
+  assert.match(instruction, /Grade 9 — Biology/);
+  assert.match(instruction, /Page 14 of 148 \(viewer open\)/);
 });

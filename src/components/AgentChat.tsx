@@ -168,7 +168,7 @@ export function AgentChat({
       className="flex min-w-0 flex-1 flex-col bg-zinc-50/40"
     >
       {/* Minimal icon-only monochrome top bar */}
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-3">
+      <header className="flex h-11 shrink-0 items-center justify-between border-b border-zinc-200/80 bg-white px-3">
         <div className="flex min-w-0 items-center gap-2">
           {!sidebarOpen && (
             <button
@@ -176,7 +176,7 @@ export function AgentChat({
               onClick={onOpenSidebar}
               aria-label="Open sidebar"
               title="Open sidebar"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
             >
               <PanelLeft className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
             </button>
@@ -186,7 +186,7 @@ export function AgentChat({
               data-testid="agent-book-context"
               className="flex min-w-0 items-center gap-1.5 text-xs text-zinc-600"
             >
-              <BookOpen className="h-3.5 w-3.5 shrink-0 stroke-[1.75] text-zinc-500" aria-hidden="true" />
+              <BookOpen className="h-3.5 w-3.5 shrink-0 stroke-[1.75] text-zinc-400" aria-hidden="true" />
               <span className="truncate">
                 {contextBook.grade} · {contextBook.title}
               </span>
@@ -195,7 +195,7 @@ export function AgentChat({
                 onClick={onClearContextBook}
                 aria-label="Clear active book"
                 title="Clear"
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-900"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-900"
               >
                 <X className="h-3 w-3 stroke-[1.75]" aria-hidden="true" />
               </button>
@@ -212,7 +212,7 @@ export function AgentChat({
               aria-label="Clear chat"
               title="Clear chat"
               data-testid="clear-chat-btn"
-              className="flex h-8 w-8 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
             >
               <Trash2 className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
             </button>
