@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  LogOut,
   MessageSquare,
   Minus,
   MoreHorizontal,
   PanelLeft,
+  SquarePen,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -13,6 +16,7 @@ import {
   CHAT_TAB_ID,
   getTabBarLayoutMode,
 } from '../engine/workspaceTabs';
+import type { AuthUserInfo } from './SidebarTree';
 
 interface WorkspaceTabBarProps {
   sidebarOpen: boolean;
@@ -21,6 +25,7 @@ interface WorkspaceTabBarProps {
   bookTabs: BookTabState[];
   hasMessages: boolean;
   isChatBusy: boolean;
+  authUser: AuthUserInfo | null;
   onSelectChatTab: () => void;
   onSelectBookTab: (bookId: string) => void;
   onMinimizeActiveBook: () => void;
@@ -28,6 +33,9 @@ interface WorkspaceTabBarProps {
   onCloseOtherBookTabs: (keepBookId: string) => void;
   onCloseAllBookTabs: () => void;
   onClearChat: () => void;
+  onNewChat: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
 export function WorkspaceTabBar({
@@ -37,6 +45,7 @@ export function WorkspaceTabBar({
   bookTabs,
   hasMessages,
   isChatBusy,
+  authUser,
   onSelectChatTab,
   onSelectBookTab,
   onMinimizeActiveBook,
@@ -44,6 +53,9 @@ export function WorkspaceTabBar({
   onCloseOtherBookTabs,
   onCloseAllBookTabs,
   onClearChat,
+  onNewChat,
+  onSignIn,
+  onSignOut,
 }: WorkspaceTabBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -96,18 +108,71 @@ export function WorkspaceTabBar({
           )}
         </div>
 
-        <div className="flex items-center">
+        <div className="flex items-center gap-1">
           {hasMessages && (
+            <>
+              <button
+                type="button"
+                onClick={onNewChat}
+                disabled={isChatBusy}
+                aria-label="New chat"
+                title="New chat"
+                data-testid="new-chat-btn"
+                className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+              >
+                <SquarePen className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={onClearChat}
+                disabled={isChatBusy}
+                aria-label="Clear chat"
+                title="Clear chat"
+                data-testid="clear-chat-btn"
+                className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+              >
+                <Trash2 className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+              </button>
+            </>
+          )}
+
+          {authUser ? (
             <button
               type="button"
-              onClick={onClearChat}
-              disabled={isChatBusy}
-              aria-label="Clear chat"
-              title="Clear chat"
-              data-testid="clear-chat-btn"
-              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+              onClick={onSignOut}
+              aria-label={`Sign out (${authUser.email})`}
+              title={`Signed in as ${authUser.email} · Sign out`}
+              data-testid="header-signout-btn"
+              className="flex h-8 items-center gap-1.5 rounded-md px-2 text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
             >
-              <Trash2 className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+              {authUser.picture ? (
+                <img
+                  src={authUser.picture}
+                  alt={authUser.name}
+                  referrerPolicy="no-referrer"
+                  className="h-5 w-5 rounded-full border border-zinc-200 object-cover"
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="flex h-5 w-5 items-center justify-center rounded-full bg-zinc-900 text-[10px] font-semibold text-white uppercase"
+                >
+                  {(authUser.name || authUser.email).slice(0, 1)}
+                </span>
+              )}
+              <LogOut className="h-3.5 w-3.5 stroke-[1.75] text-zinc-400" aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignIn}
+              aria-label="Sign in"
+              title="Sign in with Google"
+              data-testid="header-signin-btn"
+              className="flex h-8 items-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            >
+              <User className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
+              <span className="hidden sm:inline">Sign in</span>
             </button>
           )}
         </div>
@@ -260,16 +325,67 @@ export function WorkspaceTabBar({
       {/* Right-aligned minimal tab management & contextual actions */}
       <div className="flex shrink-0 items-center gap-1">
         {activeTabId === CHAT_TAB_ID && hasMessages && (
+          <>
+            <button
+              type="button"
+              onClick={onNewChat}
+              disabled={isChatBusy}
+              aria-label="New chat"
+              title="New chat"
+              data-testid="new-chat-btn"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            >
+              <SquarePen className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={onClearChat}
+              disabled={isChatBusy}
+              aria-label="Clear chat"
+              title="Clear chat"
+              data-testid="clear-chat-btn"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            >
+              <Trash2 className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden="true" />
+            </button>
+          </>
+        )}
+
+        {authUser ? (
           <button
             type="button"
-            onClick={onClearChat}
-            disabled={isChatBusy}
-            aria-label="Clear chat"
-            title="Clear chat"
-            data-testid="clear-chat-btn"
-            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-950 disabled:pointer-events-none disabled:opacity-30 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            onClick={onSignOut}
+            aria-label={`Sign out (${authUser.email})`}
+            title={`Signed in as ${authUser.email} · Sign out`}
+            data-testid="header-signout-btn"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-600 transition-colors hover:bg-zinc-200/60 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
           >
-            <Trash2 className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden="true" />
+            {authUser.picture ? (
+              <img
+                src={authUser.picture}
+                alt={authUser.name}
+                referrerPolicy="no-referrer"
+                className="h-5 w-5 rounded-full border border-zinc-200 object-cover"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="flex h-5 w-5 items-center justify-center rounded-full bg-zinc-900 text-[10px] font-semibold text-white uppercase"
+              >
+                {(authUser.name || authUser.email).slice(0, 1)}
+              </span>
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onSignIn}
+            aria-label="Sign in"
+            title="Sign in with Google"
+            data-testid="header-signin-btn"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
+          >
+            <User className="h-4 w-4 stroke-[1.75]" aria-hidden="true" />
           </button>
         )}
 

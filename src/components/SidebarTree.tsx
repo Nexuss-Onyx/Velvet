@@ -4,12 +4,23 @@ import {
   FileText,
   Folder,
   Library,
+  LogIn,
+  LogOut,
   MessageSquare,
   PanelLeftClose,
+  Plus,
   X,
 } from 'lucide-react';
 import { GradeCatalog, SubjectEntry } from '../engine/catalog';
+import { ChatThreadSummary, formatRelativeTime } from '../engine/chatPersistence';
 import { BookTabState, CHAT_TAB_ID } from '../engine/workspaceTabs';
+
+export interface AuthUserInfo {
+  sub: string;
+  email: string;
+  name: string;
+  picture: string | null;
+}
 
 interface SidebarTreeProps {
   grades: GradeCatalog[];
@@ -17,12 +28,21 @@ interface SidebarTreeProps {
   bookTabs: BookTabState[];
   activeTabId: string;
   isOpen: boolean;
+  authUser: AuthUserInfo | null;
+  authLoading: boolean;
+  chatThreads: ChatThreadSummary[];
+  activeThreadId: string | null;
   onToggleGrade: (grade: string) => void;
   onSelectSubject: (subject: SubjectEntry) => void;
   onSelectChatTab: () => void;
   onSelectBookTab: (bookId: string) => void;
   onCloseBookTab: (bookId: string) => void;
   onCloseSidebar: () => void;
+  onSelectChatThread: (threadId: string) => void;
+  onNewChatThread: () => void;
+  onDeleteChatThread: (threadId: string) => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
 export function SidebarTree({
@@ -31,12 +51,21 @@ export function SidebarTree({
   bookTabs,
   activeTabId,
   isOpen,
+  authUser,
+  authLoading,
+  chatThreads,
+  activeThreadId,
   onToggleGrade,
   onSelectSubject,
   onSelectChatTab,
   onSelectBookTab,
   onCloseBookTab,
   onCloseSidebar,
+  onSelectChatThread,
+  onNewChatThread,
+  onDeleteChatThread,
+  onSignIn,
+  onSignOut,
 }: SidebarTreeProps) {
   if (!isOpen) return null;
 
@@ -226,7 +255,117 @@ export function SidebarTree({
               );
             })}
           </ul>
+
+          {chatThreads.length > 0 && (
+            <div className="mt-3 border-t border-zinc-100 pt-2.5">
+              <div className="mb-1 flex items-center justify-between px-2">
+                <span className="text-[11px] font-medium tracking-wide text-zinc-400 uppercase">
+                  Recent chats
+                </span>
+                <button
+                  type="button"
+                  onClick={onNewChatThread}
+                  aria-label="Start new chat"
+                  title="New chat"
+                  data-testid="sidebar-new-chat-btn"
+                  className="flex h-6 w-6 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-900"
+                >
+                  <Plus className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden="true" />
+                </button>
+              </div>
+              <ul className="space-y-0.5">
+                {chatThreads.slice(0, 12).map((thread) => {
+                  const isCurrent =
+                    activeThreadId === thread.id && activeTabId === CHAT_TAB_ID;
+                  return (
+                    <li key={thread.id} className="group flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onSelectChatThread(thread.id)}
+                        data-testid={`sidebar-chat-thread-${thread.id}`}
+                        aria-current={isCurrent ? 'page' : undefined}
+                        title={thread.title}
+                        className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors focus-visible:outline-2 focus-visible:outline-zinc-900 ${
+                          isCurrent
+                            ? 'bg-zinc-100 font-medium text-zinc-950'
+                            : 'text-zinc-600 hover:bg-zinc-100/70 hover:text-zinc-900'
+                        }`}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-zinc-400">
+                          {formatRelativeTime(thread.updatedAt)}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteChatThread(thread.id)}
+                        aria-label={`Delete ${thread.title}`}
+                        title="Delete chat"
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-400 opacity-0 transition-opacity hover:bg-zinc-100 hover:text-zinc-900 group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-zinc-900"
+                      >
+                        <X className="h-3 w-3 stroke-[1.75]" aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
         </nav>
+
+        <div className="shrink-0 border-t border-zinc-100 p-2">
+          {authUser ? (
+            <div
+              data-testid="sidebar-auth-user"
+              className="flex items-center gap-2.5 rounded-lg px-2 py-1.5"
+            >
+              {authUser.picture ? (
+                <img
+                  src={authUser.picture}
+                  alt={authUser.name}
+                  referrerPolicy="no-referrer"
+                  className="h-7 w-7 shrink-0 rounded-full border border-zinc-200 object-cover"
+                />
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-[11px] font-semibold text-white uppercase"
+                >
+                  {(authUser.name || authUser.email).slice(0, 1)}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12.5px] font-medium text-zinc-900">
+                  {authUser.name}
+                </div>
+                <div className="truncate text-[11px] text-zinc-400">
+                  {authUser.email}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onSignOut}
+                aria-label="Sign out"
+                title="Sign out"
+                data-testid="sidebar-signout-btn"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-2 focus-visible:outline-zinc-900"
+              >
+                <LogOut className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignIn}
+              disabled={authLoading}
+              data-testid="sidebar-signin-btn"
+              className="flex h-9 w-full items-center gap-2 rounded-lg border border-zinc-200/90 bg-zinc-50/70 px-3 text-[12.5px] font-medium text-zinc-800 transition-colors hover:border-zinc-300 hover:bg-zinc-100 hover:text-zinc-950 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-zinc-900"
+            >
+              <LogIn className="h-3.5 w-3.5 shrink-0 stroke-[1.75] text-zinc-500" aria-hidden="true" />
+              <span>Sign in with Google</span>
+            </button>
+          )}
+        </div>
       </aside>
     </>
   );

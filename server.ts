@@ -26,6 +26,30 @@ import {
 } from './src/engine/agent/sseStream';
 import type { AgentPart } from './src/engine/agent/agentLoop';
 import { createWasmBlockDirectory, BlockDirectory } from './src/engine/wasmPager';
+import {
+  buildClearSessionCookieHeader,
+  buildGoogleOAuthAuthorizeUrl,
+  buildOAuthCallbackHtml,
+  buildSessionCookieHeader,
+  createOAuthStateToken,
+  createSessionToken,
+  getOrCreateSessionSecret,
+  isTrustedMutationRequest,
+  parseCookieHeader,
+  resolveOAuthOrigins,
+  SESSION_COOKIE_NAME,
+  SessionUser,
+  verifyOAuthStateToken,
+  verifySessionToken,
+} from './src/server/authCore';
+import {
+  deletePostgresUserThread,
+  isPostgresConfigured,
+  listPostgresUserThreads,
+  syncPostgresUserThreads,
+  upsertPostgresUser,
+} from './src/server/postgres';
+import type { ChatThread } from './src/engine/chatPersistence';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -243,7 +267,65 @@ function parseByteRangeHeader(
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
+
+  const sessionSecret = getOrCreateSessionSecret(process.env.SESSION_SECRET);
+
+  const getGoogleOAuthConfig = () => {
+    const clientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+    const clientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || '';
+    return {
+      clientId,
+      clientSecret,
+      configured: Boolean(clientId && clientSecret),
+    };
+  };
+
+  const getAuthenticatedUser = (req: express.Request): SessionUser | null => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const token = cookies[SESSION_COOKIE_NAME];
+    if (!token) return null;
+    return verifySessionToken(token, sessionSecret);
+  };
+
+  const getRequestedOrigin = (req: express.Request): string | undefined => {
+    if (typeof req.query.origin === 'string' && req.query.origin.trim()) {
+      return req.query.origin.trim();
+    }
+    if (typeof req.headers.origin === 'string' && req.headers.origin.trim()) {
+      return req.headers.origin.trim();
+    }
+    const forwardedHost =
+      typeof req.headers['x-forwarded-host'] === 'string'
+        ? req.headers['x-forwarded-host'].split(',')[0].trim()
+        : '';
+    const host = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host : '');
+    if (host) {
+      const forwardedProto =
+        typeof req.headers['x-forwarded-proto'] === 'string'
+          ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+          : '';
+      const proto = forwardedProto || (host.startsWith('localhost') || host.startsWith('127.0.0.1') ? 'http' : 'https');
+      return `${proto}://${host}`;
+    }
+    return process.env.APP_URL;
+  };
+
+  const checkTrustedMutation = (req: express.Request): boolean =>
+    isTrustedMutationRequest({
+      origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+      host: typeof req.headers.host === 'string' ? req.headers.host : undefined,
+      forwardedHost:
+        typeof req.headers['x-forwarded-host'] === 'string'
+          ? req.headers['x-forwarded-host']
+          : undefined,
+      xRequestedWith:
+        typeof req.headers['x-requested-with'] === 'string'
+          ? req.headers['x-requested-with']
+          : undefined,
+      appUrlEnv: process.env.APP_URL,
+    });
 
   // Serve PDF.js WebAssembly decoders, CMaps, ICCs, and standard fonts locally
   const pdfjsRoot = path.join(__dirname, 'node_modules', 'pdfjs-dist');
@@ -255,6 +337,239 @@ async function startServer() {
     '/pdfjs/standard_fonts',
     express.static(path.join(pdfjsRoot, 'standard_fonts'), staticOpts)
   );
+
+  app.get('/api/auth/session', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const oauth = getGoogleOAuthConfig();
+    const { redirectUri } = resolveOAuthOrigins(getRequestedOrigin(req), process.env.APP_URL);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      user,
+      oauthConfigured: oauth.configured,
+      cloudAvailable: isPostgresConfigured(),
+      redirectUri,
+    });
+  });
+
+  app.get('/api/auth/url', (req, res) => {
+    const oauth = getGoogleOAuthConfig();
+    const { origin, redirectUri } = resolveOAuthOrigins(
+      getRequestedOrigin(req),
+      process.env.APP_URL
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    if (!oauth.configured) {
+      res.json({ configured: false, redirectUri });
+      return;
+    }
+    const state = createOAuthStateToken(redirectUri, origin, sessionSecret);
+    const url = buildGoogleOAuthAuthorizeUrl({
+      clientId: oauth.clientId,
+      redirectUri,
+      state,
+    });
+    res.json({ configured: true, url, redirectUri });
+  });
+
+  const handleOAuthCallback = async (req: express.Request, res: express.Response) => {
+    const { origin: fallbackOrigin } = resolveOAuthOrigins(
+      getRequestedOrigin(req),
+      process.env.APP_URL
+    );
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+
+    const oauth = getGoogleOAuthConfig();
+    if (!oauth.configured) {
+      res.status(503).send(
+        buildOAuthCallbackHtml({
+          ok: false,
+          error: 'Google OAuth is not configured on the server.',
+          targetOrigin: fallbackOrigin,
+        })
+      );
+      return;
+    }
+
+    const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+    const rawState = typeof req.query.state === 'string' ? req.query.state : '';
+    const parsedState = verifyOAuthStateToken(rawState, sessionSecret, process.env.APP_URL);
+    const targetOrigin = parsedState?.targetOrigin || fallbackOrigin;
+
+    if (oauthError) {
+      res.status(400).send(
+        buildOAuthCallbackHtml({
+          ok: false,
+          error: oauthError === 'access_denied' ? 'Sign-in was canceled.' : `Sign-in failed (${oauthError}).`,
+          targetOrigin,
+        })
+      );
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    if (!code || !parsedState) {
+      res.status(400).send(
+        buildOAuthCallbackHtml({
+          ok: false,
+          error: 'Invalid or expired sign-in state. Please try again.',
+          targetOrigin,
+        })
+      );
+      return;
+    }
+
+    try {
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          code,
+          client_id: oauth.clientId,
+          client_secret: oauth.clientSecret,
+          redirect_uri: parsedState.redirectUri,
+          grant_type: 'authorization_code',
+        }).toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (!tokenRes.ok) {
+        throw new Error(`Token exchange failed (${tokenRes.status})`);
+      }
+
+      const tokenJson = (await tokenRes.json()) as { access_token?: string };
+      if (!tokenJson.access_token) {
+        throw new Error('Missing access token from Google');
+      }
+
+      const profileRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+        headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!profileRes.ok) {
+        throw new Error(`Profile lookup failed (${profileRes.status})`);
+      }
+
+      const profile = (await profileRes.json()) as {
+        sub?: string;
+        email?: string;
+        email_verified?: boolean;
+        name?: string;
+        picture?: string;
+      };
+
+      if (!profile.sub || !profile.email || profile.email_verified === false) {
+        throw new Error('Google account email could not be verified.');
+      }
+
+      const sessionUser: SessionUser = {
+        sub: String(profile.sub),
+        email: String(profile.email),
+        name:
+          typeof profile.name === 'string' && profile.name.trim()
+            ? profile.name.trim()
+            : String(profile.email),
+        picture: typeof profile.picture === 'string' ? profile.picture : null,
+      };
+
+      if (isPostgresConfigured()) {
+        upsertPostgresUser(sessionUser).catch(() => undefined);
+      }
+
+      const sessionToken = createSessionToken(sessionUser, sessionSecret);
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(sessionToken));
+      res.status(200).send(
+        buildOAuthCallbackHtml({
+          ok: true,
+          user: sessionUser,
+          targetOrigin: parsedState.targetOrigin,
+        })
+      );
+    } catch (err) {
+      res.status(502).send(
+        buildOAuthCallbackHtml({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Google sign-in failed.',
+          targetOrigin,
+        })
+      );
+    }
+  };
+
+  app.get(['/auth/callback', '/auth/callback/'], handleOAuthCallback);
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!checkTrustedMutation(req)) {
+      res.status(403).json({ error: 'Untrusted request origin' });
+      return;
+    }
+    res.setHeader('Set-Cookie', buildClearSessionCookieHeader());
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
+  });
+
+  app.get('/api/chats', async (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const result = await listPostgresUserThreads(user.sub);
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Failed to load chat history' });
+    }
+  });
+
+  app.post('/api/chats/sync', async (req, res) => {
+    if (!checkTrustedMutation(req)) {
+      res.status(403).json({ error: 'Untrusted request origin' });
+      return;
+    }
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const body = req.body as { threads?: unknown };
+    if (!body || !Array.isArray(body.threads)) {
+      res.status(400).json({ error: 'Invalid threads payload' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const result = await syncPostgresUserThreads(user, body.threads as ChatThread[]);
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Failed to sync chat history' });
+    }
+  });
+
+  app.delete('/api/chats/:threadId', async (req, res) => {
+    if (!checkTrustedMutation(req)) {
+      res.status(403).json({ error: 'Untrusted request origin' });
+      return;
+    }
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const threadId = typeof req.params.threadId === 'string' ? req.params.threadId.trim() : '';
+    if (!threadId || threadId.length > 128) {
+      res.status(400).json({ error: 'Invalid thread id' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const cloudAvailable = await deletePostgresUserThread(user.sub, threadId);
+      res.json({ ok: true, cloudAvailable });
+    } catch {
+      res.status(500).json({ error: 'Failed to delete chat thread' });
+    }
+  });
 
   app.get('/api/catalog', async (_req, res) => {
     try {
